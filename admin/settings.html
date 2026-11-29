@@ -426,6 +426,8 @@
 
             <div style="margin-top:var(--space-4);">
               <button class="btn btn-primary" id="saveTempBtn" onclick="saveTemperature()">保存温度</button>
+              <button class="btn btn-secondary" id="clearTempBtn" onclick="clearTemperature()" style="margin-left:var(--space-2);">恢复默认</button>
+              <div class="form-hint" style="margin-top:var(--space-2);">此温度统一作用于所有 AI 场景（闲聊 / 知识库 / 兜底 / 改写）。数值越低越稳定、越防幻觉；「恢复默认」让各场景用回各自推荐值。</div>
             </div>
           </div>
         </div>
@@ -941,6 +943,22 @@ function saveTemperature() {
     btn.textContent = '保存温度';
     showToast('网络错误，请重试');
   });
+}
+
+function clearTemperature() {
+  if (!confirm('恢复默认后，各场景将用回各自推荐温度（闲聊 0.7 / 知识库 0.2 / 兜底 0.3 / 改写 0.1）。确定吗？')) return;
+  fetch(apiUrl('/api/verify.php?action=clear_temperature'), { method: 'POST', headers: getHeaders() })
+  .then(function(r) { return r.json(); })
+  .then(function(res) {
+    if (res.code === 0) {
+      showToast('已恢复各场景默认温度');
+      document.getElementById('tempSavedBadge').style.display = 'none';
+      loadSettings();
+    } else {
+      showToast(res.msg);
+    }
+  })
+  .catch(function() { showToast('网络错误，请重试'); });
 }
 
 // ═══ 数据中台配置（v3.26 取代旧统一网关）═══

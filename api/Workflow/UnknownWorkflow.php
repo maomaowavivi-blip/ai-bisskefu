@@ -58,7 +58,7 @@ final class UnknownWorkflow extends AbstractWorkflow
 
             $result = callAI($messages, [
                 'max_tokens' => 80,
-                'temperature' => 0.3,
+                'temperature' => aiTemperature(0.3),
                 'thinking' => ['type' => 'disabled'],
                 'timeout' => 1200,  // 第 3 道保险：硬超时 1.2 秒
             ]);

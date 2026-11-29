@@ -413,6 +413,12 @@ if ($action === 'save_temperature') {
     $stmt->execute(['ai.temperature', (string)$temperature]);
     ok([], 'AI 温度已保存');
 }
+if ($action === 'clear_temperature') {
+    adminGuard();
+    $stmt = $db->prepare('DELETE FROM platform_config WHERE `key` = ?');
+    $stmt->execute(['ai.temperature']);
+    ok([], '已恢复各场景默认温度');
+}
 if ($action === 'get_temperature') {
     adminGuard();
     $temp = pcGet($db, 'ai.temperature', '0.5');

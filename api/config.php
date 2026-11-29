@@ -364,3 +364,23 @@ function sanitizeReply($text) {
 
     return trim($text);
 }
+
+/**
+ * v3.36.2：读取后台配置的 AI 温度（统一开关，管所有 AI 场景）。
+ * - 后台 ai.temperature 有值（0.01~1.0）→ 用配置值覆盖场景默认（与 callAI clamp 一致）
+ * - 后台未配置 / 非法 / 查询异常 → 回退到场景默认值（安全垫）
+ *   注：DB 连接失败由 getDB 统一返回 500，不在本函数兜底（所有入口本就先调 getDB）
+ * 用法：callAI 的 opts['temperature'] => aiTemperature(0.1)
+ */
+function aiTemperature($sceneDefault) {
+    try {
+        $raw = pcGet(getDB(), 'ai.temperature', '');
+        if ($raw !== '' && $raw !== null && is_numeric($raw)) {
+            $t = floatval($raw);
+            if ($t >= 0.01 && $t <= 1.0) return $t;
+        }
+    } catch (Throwable $e) {
+        // 查询异常时用场景默认（连接失败由 getDB 统一 500，非本函数职责）
+    }
+    return $sceneDefault;
+}

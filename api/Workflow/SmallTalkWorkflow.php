@@ -52,7 +52,7 @@ final class SmallTalkWorkflow extends AbstractWorkflow
 
             $result = callAI($messages, [
                 'max_tokens' => 80,  // 闲聊更短
-                'temperature' => 0.7,  // 闲聊可以更活跃
+                'temperature' => aiTemperature(0.7),  // 后台统一可调；未配置时闲聊更活跃
                 'thinking' => ['type' => 'disabled'],
             ]);
 
