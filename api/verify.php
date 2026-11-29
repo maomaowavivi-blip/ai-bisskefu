@@ -369,10 +369,35 @@ if ($action === 'get_ai_api') {
     adminGuard();
     $saved = pcGet($db, 'ai.api_key', '');
     $temp  = pcGet($db, 'ai.temperature', '0.5');
+
+    // v3.36.1：当前实际生效的 AI 配置（只读展示，key 只回脱敏尾号，绝不回明文）
+    // 与 callAI() 的优先级保持一致：.env 的 DEEPSEEK_API_KEY > DB ai.api_key
+    $model   = trim(envVal('AI_MODEL', DEFAULT_MODEL));
+    $envKey  = trim(envVal('DEEPSEEK_API_KEY', ''));
+    $effKey  = ($envKey !== '') ? $envKey : $saved;
+    $keyMask = ($effKey !== '') ? (substr($effKey, 0, 6) . '***' . substr($effKey, -4)) : '(未配置)';
+    $keySrc  = ($envKey !== '') ? '服务器配置（优先生效）' : '后台配置';
+
+    // 渠道：model 含 deepseek → 按 endpoint 判断官网/腾讯云；否则 MiniMax
+    if (stripos($model, 'deepseek') !== false) {
+        $apiUrl = envVal('DEEPSEEK_API_URL', DEFAULT_API_URL);
+        if (stripos($apiUrl, 'tencent') !== false)      $channel = '腾讯云 TokenHub';
+        elseif (stripos($apiUrl, 'deepseek.com') !== false) $channel = 'DeepSeek 官网';
+        else                                            $channel = 'DeepSeek 兼容接口';
+    } else {
+        $channel = 'MiniMax';
+    }
+
     ok([
         'api_key' => $saved ? '已配置' : '',
         'has_key' => $saved ? true : false,
         'temperature' => floatval($temp),
+        'effective' => [
+            'channel'   => $channel,
+            'model'     => $model,
+            'key_masked'=> $keyMask,
+            'key_source'=> $keySrc,
+        ],
     ]);
 }
 
