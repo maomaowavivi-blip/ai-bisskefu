@@ -404,30 +404,59 @@
           <div class="card settings-section">
             <div class="card-header">
               <h3>🌡️ AI 回答温度</h3>
-              <span id="tempSavedBadge" style="display:none;"><span class="badge badge-success">已保存</span></span>
             </div>
             <p class="text-secondary" style="margin-bottom:var(--space-3);font-size:var(--text-sm);">
               控制 AI 回复的随机性和创造性。数值越低回答越稳定准确，越高越有创意但可能偏离主题。
             </p>
 
-            <div class="temp-slider-wrap">
-              <input type="range" id="temperatureSlider" min="0.01" max="1.0" step="0.05" value="0.5" oninput="updateTempDisplay(this.value)">
-              <span class="temp-value" id="tempValueDisplay">0.50</span>
-            </div>
-            <div class="temp-label-wrap">
-              <span>0.0 · 精确稳定</span>
-              <span>0.5 · 均衡</span>
-              <span>1.0 · 创意丰富</span>
+            <div class="form-hint" style="margin-bottom:var(--space-3);">每个场景独立控制。数值越低越稳定、越防幻觉；点「恢复默认」让该场景用回推荐值。</div>
+
+            <div class="temp-scene" data-scene="smalltalk" style="border:1px solid var(--border);border-radius:8px;padding:var(--space-3);margin-bottom:var(--space-3);">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                <span style="font-weight:600;font-size:var(--text-sm);">💬 闲聊 <span class="temp-badge" id="badge-smalltalk" style="font-size:10px;color:var(--muted-foreground);"></span></span>
+                <span class="temp-value" id="val-smalltalk" style="font-family:var(--font-mono);">0.70</span>
+              </div>
+              <input type="range" id="slider-smalltalk" min="0.01" max="1.0" step="0.05" value="0.7" style="width:100%;" oninput="document.getElementById('val-smalltalk').textContent=parseFloat(this.value).toFixed(2)">
+              <div style="display:flex;gap:var(--space-2);margin-top:6px;">
+                <button class="btn btn-primary btn-sm" onclick="saveTemperature('smalltalk')">保存闲聊温度</button>
+                <button class="btn btn-secondary btn-sm" onclick="clearTemperature('smalltalk')">恢复默认 (0.7)</button>
+              </div>
             </div>
 
-            <div class="temp-desc" id="tempDesc">
-              当前温度 <strong>0.50</strong> — <span id="tempDescText">均衡模式，兼顾准确与自然表达</span>
+            <div class="temp-scene" data-scene="knowledge" style="border:1px solid var(--border);border-radius:8px;padding:var(--space-3);margin-bottom:var(--space-3);">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                <span style="font-weight:600;font-size:var(--text-sm);">📚 知识库问答 <span class="temp-badge" id="badge-knowledge" style="font-size:10px;color:var(--muted-foreground);"></span></span>
+                <span class="temp-value" id="val-knowledge" style="font-family:var(--font-mono);">0.20</span>
+              </div>
+              <input type="range" id="slider-knowledge" min="0.01" max="1.0" step="0.05" value="0.2" style="width:100%;" oninput="document.getElementById('val-knowledge').textContent=parseFloat(this.value).toFixed(2)">
+              <div style="display:flex;gap:var(--space-2);margin-top:6px;">
+                <button class="btn btn-primary btn-sm" onclick="saveTemperature('knowledge')">保存知识库温度</button>
+                <button class="btn btn-secondary btn-sm" onclick="clearTemperature('knowledge')">恢复默认 (0.2)</button>
+              </div>
             </div>
 
-            <div style="margin-top:var(--space-4);">
-              <button class="btn btn-primary" id="saveTempBtn" onclick="saveTemperature()">保存温度</button>
-              <button class="btn btn-secondary" id="clearTempBtn" onclick="clearTemperature()" style="margin-left:var(--space-2);">恢复默认</button>
-              <div class="form-hint" style="margin-top:var(--space-2);">此温度统一作用于所有 AI 场景（闲聊 / 知识库 / 兜底 / 改写）。数值越低越稳定、越防幻觉；「恢复默认」让各场景用回各自推荐值。</div>
+            <div class="temp-scene" data-scene="unknown" style="border:1px solid var(--border);border-radius:8px;padding:var(--space-3);margin-bottom:var(--space-3);">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                <span style="font-weight:600;font-size:var(--text-sm);">❓ 兜底回复 <span class="temp-badge" id="badge-unknown" style="font-size:10px;color:var(--muted-foreground);"></span></span>
+                <span class="temp-value" id="val-unknown" style="font-family:var(--font-mono);">0.30</span>
+              </div>
+              <input type="range" id="slider-unknown" min="0.01" max="1.0" step="0.05" value="0.3" style="width:100%;" oninput="document.getElementById('val-unknown').textContent=parseFloat(this.value).toFixed(2)">
+              <div style="display:flex;gap:var(--space-2);margin-top:6px;">
+                <button class="btn btn-primary btn-sm" onclick="saveTemperature('unknown')">保存兜底温度</button>
+                <button class="btn btn-secondary btn-sm" onclick="clearTemperature('unknown')">恢复默认 (0.3)</button>
+              </div>
+            </div>
+
+            <div class="temp-scene" data-scene="rewrite" style="border:1px solid var(--border);border-radius:8px;padding:var(--space-3);">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                <span style="font-weight:600;font-size:var(--text-sm);">✏️ 话术改写 <span class="temp-badge" id="badge-rewrite" style="font-size:10px;color:var(--muted-foreground);"></span></span>
+                <span class="temp-value" id="val-rewrite" style="font-family:var(--font-mono);">0.10</span>
+              </div>
+              <input type="range" id="slider-rewrite" min="0.01" max="1.0" step="0.05" value="0.1" style="width:100%;" oninput="document.getElementById('val-rewrite').textContent=parseFloat(this.value).toFixed(2)">
+              <div style="display:flex;gap:var(--space-2);margin-top:6px;">
+                <button class="btn btn-primary btn-sm" onclick="saveTemperature('rewrite')">保存改写温度</button>
+                <button class="btn btn-secondary btn-sm" onclick="clearTemperature('rewrite')">恢复默认 (0.1)</button>
+              </div>
             </div>
           </div>
         </div>
@@ -846,15 +875,36 @@ function loadSettings() {
             box.style.display = 'block';
           }
         }
-        if (res.data.temperature !== undefined) {
-          document.getElementById('temperatureSlider').value = res.data.temperature;
-          updateTempDisplay(res.data.temperature);
-        }
       }
     })
     .catch(function() {
       document.getElementById('loading').style.display = 'none';
       document.getElementById('content').style.display = 'block';
+    });
+}
+
+// v3.36.3：加载 4 个场景的独立温度
+function loadTemperatures() {
+  fetch(apiUrl('/api/verify.php?action=get_temperature'), { headers: getHeaders() })
+    .then(function(r) { return r.json(); })
+    .then(function(res) {
+      if (res.code !== 0 || !res.data.scenes) return;
+      var scenes = res.data.scenes;
+      Object.keys(scenes).forEach(function(name) {
+        var s = scenes[name];
+        var slider = document.getElementById('slider-' + name);
+        var val = document.getElementById('val-' + name);
+        var badge = document.getElementById('badge-' + name);
+        if (slider) slider.value = s.value;
+        if (val) val.textContent = parseFloat(s.value).toFixed(2);
+        if (badge) badge.textContent = s.custom ? '已自定义' : '默认';
+      });
+    })
+    .catch(function() {
+      ['smalltalk','knowledge','unknown','rewrite'].forEach(function(n) {
+        var b = document.getElementById('badge-' + n);
+        if (b) b.textContent = '加载失败';
+      });
     });
 }
 
@@ -894,69 +944,43 @@ function saveSettings() {
   });
 }
 
-// ═══ 温度控制 ═══
-function updateTempDisplay(val) {
-  var v = parseFloat(val).toFixed(2);
-  document.getElementById('tempValueDisplay').textContent = v;
-  document.getElementById('tempSavedBadge').style.display = 'none';
-
-  var descMap = {
-    low: '稳定模式 — 每次回答几乎一致，严格遵循人设，适合订单查询、售后服务等严肃场景',
-    mid: '均衡模式 — 兼顾准确与自然表达，适合通用客服对话',
-    high: '创意模式 — 回答丰富多样，适合闲聊互动，但可能偏离主题'
-  };
-  var label = '均衡模式，兼顾准确与自然表达';
-  var trend = 'mid';
-  if (v <= 0.25) { label = descMap.low; trend = 'low'; }
-  else if (v <= 0.55) { label = descMap.mid; trend = 'mid'; }
-  else { label = descMap.high; trend = 'high'; }
-
-  var descEl = document.getElementById('tempDesc');
-  descEl.innerHTML = '当前温度 <strong>' + v + '</strong> — <span id="tempDescText">' + label + '</span>';
-  descEl.className = 'temp-desc temp-' + trend;
-}
-
-function saveTemperature() {
-  var val = parseFloat(document.getElementById('temperatureSlider').value);
-  var btn = document.getElementById('saveTempBtn');
+function saveTemperature(scene) {
+  var labels = { smalltalk:'保存闲聊温度', knowledge:'保存知识库温度', unknown:'保存兜底温度', rewrite:'保存改写温度' };
+  var val = parseFloat(document.getElementById('slider-' + scene).value);
+  var btn = document.querySelector('.temp-scene[data-scene="' + scene + '"] .btn-primary');
   btn.disabled = true;
   btn.textContent = '保存中...';
 
   fetch(apiUrl('/api/verify.php?action=save_temperature'), {
     method: 'POST',
     headers: getHeaders(),
-    body: JSON.stringify({ temperature: val })
+    body: JSON.stringify({ scene: scene, temperature: val })
   })
   .then(function(r) { return r.json(); })
   .then(function(res) {
     btn.disabled = false;
-    btn.textContent = '保存温度';
+    btn.textContent = labels[scene] || '保存温度';
     if (res.code === 0) {
-      document.getElementById('tempSavedBadge').style.display = 'inline';
-      showToast('AI 温度已保存为 ' + val.toFixed(2));
+      showToast('已保存 ' + val.toFixed(2));
+      loadTemperatures();
     } else {
       showToast(res.msg);
     }
   })
-  .catch(function() {
-    btn.disabled = false;
-    btn.textContent = '保存温度';
-    showToast('网络错误，请重试');
-  });
+  .catch(function() { btn.disabled = false; btn.textContent = labels[scene] || '保存温度'; showToast('网络错误，请重试'); });
 }
 
-function clearTemperature() {
-  if (!confirm('恢复默认后，各场景将用回各自推荐温度（闲聊 0.7 / 知识库 0.2 / 兜底 0.3 / 改写 0.1）。确定吗？')) return;
-  fetch(apiUrl('/api/verify.php?action=clear_temperature'), { method: 'POST', headers: getHeaders() })
+function clearTemperature(scene) {
+  if (!confirm('恢复该场景默认温度？')) return;
+  fetch(apiUrl('/api/verify.php?action=clear_temperature'), {
+    method: 'POST',
+    headers: getHeaders(),
+    body: JSON.stringify({ scene: scene })
+  })
   .then(function(r) { return r.json(); })
   .then(function(res) {
-    if (res.code === 0) {
-      showToast('已恢复各场景默认温度');
-      document.getElementById('tempSavedBadge').style.display = 'none';
-      loadSettings();
-    } else {
-      showToast(res.msg);
-    }
+    if (res.code === 0) { showToast('已恢复默认'); loadTemperatures(); }
+    else showToast(res.msg);
   })
   .catch(function() { showToast('网络错误，请重试'); });
 }
@@ -1313,6 +1337,7 @@ function vectorizeSidecarPending() {
 }
 
 loadSettings();
+loadTemperatures();
 loadCenterConfig();
 loadRoomKeywords();
 loadSidecarStats();

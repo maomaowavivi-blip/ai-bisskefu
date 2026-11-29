@@ -368,7 +368,6 @@ if ($action === 'save_ai_api') {
 if ($action === 'get_ai_api') {
     adminGuard();
     $saved = pcGet($db, 'ai.api_key', '');
-    $temp  = pcGet($db, 'ai.temperature', '0.5');
 
     // v3.36.1：当前实际生效的 AI 配置（只读展示，key 只回脱敏尾号，绝不回明文）
     // 与 callAI() 的优先级保持一致：.env 的 DEEPSEEK_API_KEY > DB ai.api_key
@@ -391,7 +390,6 @@ if ($action === 'get_ai_api') {
     ok([
         'api_key' => $saved ? '已配置' : '',
         'has_key' => $saved ? true : false,
-        'temperature' => floatval($temp),
         'effective' => [
             'channel'   => $channel,
             'model'     => $model,
@@ -402,27 +400,47 @@ if ($action === 'get_ai_api') {
 }
 
 // ══════════════════════════════════════════
-// AI 温度调节
+// AI 温度调节（v3.36.3：4 场景独立，scene ∈ smalltalk/knowledge/unknown/rewrite）
 // ══════════════════════════════════════════
+$tempScenes = [
+    'smalltalk' => ['key' => 'ai.temperature.smalltalk', 'default' => 0.7],
+    'knowledge' => ['key' => 'ai.temperature.knowledge', 'default' => 0.2],
+    'unknown'   => ['key' => 'ai.temperature.unknown',   'default' => 0.3],
+    'rewrite'   => ['key' => 'ai.temperature.rewrite',   'default' => 0.1],
+];
+
 if ($action === 'save_temperature') {
     adminGuard();
-    $temperature = floatval($body['temperature'] ?? 0.5);
+    $scene = $body['scene'] ?? '';
+    if (!isset($tempScenes[$scene])) fail('未知的温度场景');
+    $temperature = floatval($body['temperature'] ?? $tempScenes[$scene]['default']);
     if ($temperature < 0.01) $temperature = 0.01;
     if ($temperature > 1.0)  $temperature = 1.0;
     $stmt = $db->prepare('INSERT INTO platform_config (`key`, `value`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `value` = VALUES(`value`)');
-    $stmt->execute(['ai.temperature', (string)$temperature]);
-    ok([], 'AI 温度已保存');
+    $stmt->execute([$tempScenes[$scene]['key'], (string)$temperature]);
+    ok([], '已保存「' . $scene . '」温度');
 }
 if ($action === 'clear_temperature') {
     adminGuard();
+    $scene = $body['scene'] ?? '';
+    if (!isset($tempScenes[$scene])) fail('未知的温度场景');
     $stmt = $db->prepare('DELETE FROM platform_config WHERE `key` = ?');
-    $stmt->execute(['ai.temperature']);
-    ok([], '已恢复各场景默认温度');
+    $stmt->execute([$tempScenes[$scene]['key']]);
+    ok([], '已恢复「' . $scene . '」默认温度');
 }
 if ($action === 'get_temperature') {
     adminGuard();
-    $temp = pcGet($db, 'ai.temperature', '0.5');
-    ok(['temperature' => floatval($temp)]);
+    $out = [];
+    foreach ($tempScenes as $name => $meta) {
+        $raw = pcGet($db, $meta['key'], '');
+        $custom = ($raw !== '' && $raw !== null && is_numeric($raw) && floatval($raw) >= 0.01 && floatval($raw) <= 1.0);
+        $out[$name] = [
+            'value'   => $custom ? floatval($raw) : $meta['default'],
+            'default' => $meta['default'],
+            'custom'  => $custom,  // 是否已自定义（前端显示"默认/自定义"标记）
+        ];
+    }
+    ok(['scenes' => $out]);
 }
 
 // ══════════════════════════════════════════

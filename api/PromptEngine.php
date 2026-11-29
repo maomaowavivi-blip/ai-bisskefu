@@ -670,7 +670,7 @@ EXAMPLES;
                 ['role' => 'user', 'content' => $rewritePrompt],
             ], [
                 'model'       => self::_rewriteModel(),
-                'temperature' => aiTemperature(0.1),
+                'temperature' => aiTemperature('ai.temperature.rewrite', 0.1),
                 'max_tokens'  => self::DEFAULT_REWRITE_MAXTOKEN,
                 'timeout'     => self::_rewriteTimeout(),
                 'thinking'    => ['type' => 'disabled'],  // 改写场景关闭推理，省 90% tokens

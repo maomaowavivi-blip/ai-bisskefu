@@ -86,7 +86,7 @@ final class KnowledgeWorkflow extends AbstractWorkflow
 
             $result = callAI($messages, [
                 'max_tokens' => $this->config->getInt('agent.llm.max_tokens', 150),
-                'temperature' => aiTemperature(0.2),  // 后台统一可调；未配置默认 0.2 防飘逸
+                'temperature' => aiTemperature('ai.temperature.knowledge', 0.2),  // 独立滑块；未配置默认 0.2 防飘逸
                 'thinking' => ['type' => 'disabled'],
             ]);
 
