@@ -155,11 +155,11 @@ if (!$links) {
     ]);
 }
 
-// ── 查询 2：会话 → 窗口内完整消息流 ──
+// ── 查询 2：会话 → 窗口内完整消息流（含 visitor_hash 供头像昵称查询）──
 $sessionIds = array_values(array_unique(array_column($links, 'session_id')));
 $ph2 = implode(',', array_fill(0, count($sessionIds), '?'));
 $stmt = $db->prepare(
-    "SELECT session_id, channel, role, content, created_at
+    "SELECT session_id, channel, role, content, created_at, visitor_hash
        FROM chat_logs
       WHERE session_id IN ($ph2) AND created_at >= ? AND created_at < ?
       ORDER BY session_id, id ASC"
@@ -168,14 +168,22 @@ $stmt->execute(array_merge($sessionIds, [$windowStart, $windowEnd]));
 $msgRows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
 $bySession = [];
+$externalBySession = [];
 foreach ($msgRows as $row) {
-    $bySession[$row['session_id']][] = $row;
+    $sid = (string)$row['session_id'];
+    $bySession[$sid][] = $row;
+    // external_userid 取该 session 最近一条非空、企微格式(wm开头)的 visitor_hash
+    $vh = trim((string)($row['visitor_hash'] ?? ''));
+    if ($vh !== '' && strpos($vh, 'wm') === 0) {
+        $externalBySession[$sid] = $vh;
+    }
 }
 
 // ── 组装响应 ──
 const ROOMCHAT_MSG_LIMIT = 500;
 
 $list = [];
+$needExternal = [];
 foreach ($links as $link) {
     $sid = (string)$link['session_id'];
     if (empty($bySession[$sid])) {
@@ -198,6 +206,9 @@ foreach ($links as $link) {
         ];
     }
 
+    $extId = (string)($externalBySession[$sid] ?? '');
+    if ($extId !== '') $needExternal[$extId] = true;
+
     $list[] = [
         'order_no'      => (string)$link['order_no'],
         'room_no'       => (string)$link['room_no'],
@@ -209,7 +220,25 @@ foreach ($links as $link) {
         'last_time'     => (string)(end($msgs)['created_at'] ?? ''),
         'truncated'     => $truncated,
         'messages'      => $messages,
+        // v3.37.4 新增（房管弹窗显示真实头像昵称）：末尾追加，旧字段不动
+        'wechat_nickname' => '',   // 下面 batchget 填，查不到留空
+        'wechat_avatar'   => '',   // 下面 batchget 填，查不到留空
     ];
+}
+
+// ── 回填微信昵称/头像（公共函数，fail-open）──
+if ($needExternal) {
+    require_once __DIR__ . '/wecom_customer_profile.php';
+    $customerInfo = fetchWechatProfiles(array_keys($needExternal));
+    foreach ($list as &$item) {
+        // 用 session_id 找回该会话的 external_userid（list 项本身没带 extId 字段，避免改旧契约）
+        $eid = (string)($externalBySession[$item['session_id']] ?? '');
+        if ($eid !== '' && isset($customerInfo[$eid])) {
+            $item['wechat_nickname'] = $customerInfo[$eid]['nickname'];
+            $item['wechat_avatar']   = $customerInfo[$eid]['avatar'];
+        }
+    }
+    unset($item);
 }
 
 ok([

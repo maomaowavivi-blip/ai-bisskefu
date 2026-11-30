@@ -138,53 +138,18 @@ foreach ($byCustomer as $sid => $c) {
     ];
 }
 
-// ── 5. 调企微 batchget 补微信昵称/头像（分批 100，fail-open）──
+// ── 5. 调企微 batchget 补微信昵称/头像（公共函数，fail-open）──
 if ($needExternal) {
-    require_once __DIR__ . '/wecom_kf_token.php';  // getAccessToken()/httpGet()，用 global $db
-    $token = getAccessToken();
-    if ($token) {
-        // 自包含 POST helper（httpPostJson 在 wecom_kf.php，顶层会执行回调路由，不能 require）
-        $batchGet = function (array $extIds) use ($token): array {
-            $url = 'https://qyapi.weixin.qq.com/cgi-bin/kf/customer/batchget?access_token=' . urlencode($token);
-            $ch = curl_init($url);
-            curl_setopt_array($ch, [
-                CURLOPT_POST => true,
-                CURLOPT_POSTFIELDS => json_encode([
-                    'external_userid_list' => $extIds,
-                    'need_enter_session_context' => 0,
-                ], JSON_UNESCAPED_UNICODE),
-                CURLOPT_RETURNTRANSFER => true,
-                CURLOPT_TIMEOUT => 15,
-                CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
-            ]);
-            $resp = curl_exec($ch);
-            curl_close($ch);
-            $d = json_decode($resp ?: '', true);
-            return (is_array($d) && ($d['errcode'] ?? -1) === 0) ? ($d['customer_list'] ?? []) : [];
-        };
-
-        $extChunks = array_chunk(array_keys($needExternal), 100);
-        $customerInfo = [];
-        foreach ($extChunks as $chunk) {
-            foreach ($batchGet($chunk) as $c) {
-                $eid = (string)($c['external_userid'] ?? '');
-                if ($eid !== '') {
-                    $customerInfo[$eid] = [
-                        'nickname' => (string)($c['nickname'] ?? ''),
-                        'avatar'   => (string)($c['avatar'] ?? ''),
-                    ];
-                }
-            }
+    require_once __DIR__ . '/wecom_customer_profile.php';
+    $customerInfo = fetchWechatProfiles(array_keys($needExternal));
+    foreach ($customers as &$cust) {
+        $eid = $cust['external_userid'];
+        if (isset($customerInfo[$eid])) {
+            $cust['wechat_nickname'] = $customerInfo[$eid]['nickname'];
+            $cust['wechat_avatar']   = $customerInfo[$eid]['avatar'];
         }
-        foreach ($customers as &$cust) {
-            $eid = $cust['external_userid'];
-            if (isset($customerInfo[$eid])) {
-                $cust['wechat_nickname'] = $customerInfo[$eid]['nickname'];
-                $cust['wechat_avatar']   = $customerInfo[$eid]['avatar'];
-            }
-        }
-        unset($cust);
     }
+    unset($cust);
     // token 拿不到 / batchget 失败 → 昵称头像留空，整条照常返回（fail-open）
 }
 
