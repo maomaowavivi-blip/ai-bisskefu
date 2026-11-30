@@ -88,8 +88,14 @@ foreach ($links as $link) {
     if ($rn !== '' && !in_array($rn, $byCustomer[$sid]['room_nos'], true))  $byCustomer[$sid]['room_nos'][]  = $rn;
 }
 
+// qa P1：限制返回条数，防止 7 天全量 × 每会话 500 条消息 → 响应膨胀拖垮 php-fpm
+// $byCustomer 按 $links 的 link_time DESC 顺序插入 → 这里取最近 N 个客户
+const UNISSUED_LIST_LIMIT = 200;
+$totalMatched = count($byCustomer);
+
 $customers = [];
 foreach ($byCustomer as $sid => $c) {
+    if (count($customers) >= UNISSUED_LIST_LIMIT) break;
     $msgs = $bySession[$sid];
     $truncated = false;
     if (count($msgs) > UNISSUED_MSG_LIMIT) {
@@ -174,8 +180,10 @@ if ($needExternal) {
 }
 
 ok([
-    'mode'  => 'unissued',
-    'days'  => $days,
-    'total' => count($customers),
-    'list'  => $customers,
+    'mode'         => 'unissued',
+    'days'         => $days,
+    'total'        => count($customers),
+    'total_matched'=> $totalMatched,   // 命中的客户总数（若 > total 说明被 200 上限截断）
+    'list_limit'   => UNISSUED_LIST_LIMIT,
+    'list'         => $customers,
 ]);
