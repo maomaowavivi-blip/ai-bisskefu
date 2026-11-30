@@ -74,6 +74,18 @@ $db->prepare("UPDATE api_keys SET last_used_at = NOW() WHERE id = ?")->execute([
 
 // ── 入参校验（蓝图 §3.3）──
 $body       = getBody();
+$mode       = trim((string)($body['mode'] ?? ''));
+
+// ══════════════════════════════════════════
+// v3.37：mode=unissued —— 未发卡客户列表（复用同一把 token）
+// 查过单但没发卡的客户：订单/房源 + 微信昵称头像 + 聊天记录
+// 原订单号查询逻辑（mode 不传）完全不变，见下方 §原逻辑。
+// ══════════════════════════════════════════
+if ($mode === 'unissued') {
+    require __DIR__ . '/openapi_unissued_impl.php';
+    // 实现文件内会 ok()/fail() 并 exit，不会往下走
+}
+
 $orderNosRaw = $body['order_nos'] ?? null;
 
 if (!is_array($orderNosRaw) || count($orderNosRaw) < 1 || count($orderNosRaw) > 200) {
