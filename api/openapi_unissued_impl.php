@@ -8,22 +8,29 @@ if (!isset($db) || !($db instanceof PDO)) {
     $db = getDB();
 }
 
-// ── 1. 查最近 7 天「查过单」的微信客服会话（session_order_links）──
-// 时间窗口用 MySQL 钟（生产 php-fpm UTC / MySQL CST，PHP 钟会差 8 小时）
-$days = 7;
+// ── 1. 时间窗口：[昨天00:00, 现在) —— 与原接口 v3.30 默认口径完全一致，只取前一天 ──
+// 生产 php-fpm UTC / MySQL CST，PHP 钟会差 8 小时，窗口计算全部交给 MySQL。
+$winRow = $db->query(
+    "SELECT DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL 1 DAY), '%Y-%m-%d %H:%i:%s') AS ws,
+            DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s') AS we"
+)->fetch(PDO::FETCH_ASSOC);
+$windowStart = (string)$winRow['ws'];
+$windowEnd   = (string)$winRow['we'];
+
+// ── 2. 查「昨天查过单」的微信客服会话（session_order_links），限定窗口 ──
 $rows = $db->prepare(
     "SELECT session_id, order_no, room_no, MAX(created_at) AS link_time
        FROM session_order_links
       WHERE channel = 'wechat_kf'
-        AND created_at >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
+        AND created_at >= ? AND created_at < ?
       GROUP BY session_id, order_no, room_no
       ORDER BY link_time DESC"
 );
-$rows->execute([$days]);
+$rows->execute([$windowStart, $windowEnd]);
 $links = $rows->fetchAll(PDO::FETCH_ASSOC);
 
 if (!$links) {
-    ok(['mode' => 'unissued', 'days' => $days, 'list' => []]);
+    ok(['mode' => 'unissued', 'window_start' => $windowStart, 'window_end' => $windowEnd, 'list' => []]);
 }
 
 $sessionIds = array_values(array_unique(array_column($links, 'session_id')));
@@ -41,14 +48,16 @@ foreach ($cardStmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
     $cardSentSessions[$r['session_id']] = true;
 }
 
-// ── 3. 取每个 session 的聊天记录 + external_userid（visitor_hash）──
+// ── 4. 取每个 session 在「昨天窗口内」的聊天记录 + external_userid（visitor_hash）──
+// 与原接口一致：只返回昨天的聊天记录，不是全量；窗口锚 MySQL 钟。
 $msgStmt = $db->prepare(
     "SELECT session_id, channel, role, content, created_at, visitor_hash
        FROM chat_logs
       WHERE session_id IN ($ph)
+        AND created_at >= ? AND created_at < ?
       ORDER BY session_id, id ASC"
 );
-$msgStmt->execute($sessionIds);
+$msgStmt->execute(array_merge($sessionIds, [$windowStart, $windowEnd]));
 $allMsgs = $msgStmt->fetchAll(PDO::FETCH_ASSOC);
 
 $bySession = [];
@@ -88,7 +97,7 @@ foreach ($links as $link) {
     if ($rn !== '' && !in_array($rn, $byCustomer[$sid]['room_nos'], true))  $byCustomer[$sid]['room_nos'][]  = $rn;
 }
 
-// qa P1：限制返回条数，防止 7 天全量 × 每会话 500 条消息 → 响应膨胀拖垮 php-fpm
+// qa P1：限制返回条数，防止窗口内全量 × 每会话 500 条消息 → 响应膨胀拖垮 php-fpm
 // $byCustomer 按 $links 的 link_time DESC 顺序插入 → 这里取最近 N 个客户
 const UNISSUED_LIST_LIMIT = 200;
 $totalMatched = count($byCustomer);
@@ -181,7 +190,9 @@ if ($needExternal) {
 
 ok([
     'mode'         => 'unissued',
-    'days'         => $days,
+    'window_mode'  => 'recent',        // 昨天00:00 → 现在（与原接口一致）
+    'window_start' => $windowStart,
+    'window_end'   => $windowEnd,
     'total'        => count($customers),
     'total_matched'=> $totalMatched,   // 命中的客户总数（若 > total 说明被 200 上限截断）
     'list_limit'   => UNISSUED_LIST_LIMIT,
