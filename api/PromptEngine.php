@@ -503,7 +503,7 @@ class PromptEngine {
 
         try {
             $stmt = $db->prepare("
-                SELECT question, answer,
+                SELECT question, answer, keywords,
                        MATCH(question, answer, keywords)
                        AGAINST(? IN NATURAL LANGUAGE MODE) AS score
                 FROM kb_entries
@@ -545,7 +545,7 @@ class PromptEngine {
                     continue;
                 }
                 if (mb_strpos($query, $kw) !== false || mb_strpos($kw, $query) !== false) {
-                    $matches[] = ['question' => $row['question'], 'answer' => $row['answer']];
+                    $matches[] = ['question' => $row['question'], 'answer' => $row['answer'], 'keywords' => (string)($row['keywords'] ?? '')];
                     break;
                 }
             }
@@ -578,7 +578,9 @@ class PromptEngine {
         if (empty($grams)) return [];
 
         // 单次查询拉取所有问题（数量通常几百条，可控）
-        $stmt = $db->query('SELECT id, question, answer FROM kb_entries WHERE status = 1');
+        // v3.38: keywords 必须在 SELECT 里——下面 ≥3字/2字两轮都用 $row['keywords'] 匹配，
+        //        此前漏选导致该处一直拿 null 做子串比较（静默失效，2026-12-01 修复）
+        $stmt = $db->query('SELECT id, question, answer, keywords FROM kb_entries WHERE status = 1');
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
         if (empty($rows)) return [];
 
@@ -590,7 +592,7 @@ class PromptEngine {
             if (isset($best[mb_strlen($g)])) continue; // 同长度已有命中
             foreach ($rows as $row) {
                 if (mb_strpos($row['question'], $g) !== false || mb_strpos($row['keywords'] ?? '', $g) !== false) {
-                    $best[mb_strlen($g)] = ['question' => $row['question'], 'answer' => $row['answer'], 'gram' => $g];
+                    $best[mb_strlen($g)] = ['question' => $row['question'], 'answer' => $row['answer'], 'keywords' => (string)($row['keywords'] ?? ''), 'gram' => $g];
                     break;
                 }
             }
@@ -601,7 +603,7 @@ class PromptEngine {
                 if (mb_strlen($g) !== 2) continue;
                 foreach ($rows as $row) {
                     if (mb_strpos($row['question'], $g) !== false || mb_strpos($row['keywords'] ?? '', $g) !== false) {
-                        $best[2] = ['question' => $row['question'], 'answer' => $row['answer'], 'gram' => $g];
+                        $best[2] = ['question' => $row['question'], 'answer' => $row['answer'], 'keywords' => (string)($row['keywords'] ?? ''), 'gram' => $g];
                         $matched2 = true;
                         break 2;
                     }
@@ -903,7 +905,7 @@ EXAMPLES;
     private static function _searchFallback(PDO $db, string $query, int $maxCount): array {
         $like = '%' . $query . '%';
         $stmt = $db->prepare("
-            SELECT question, answer
+            SELECT question, answer, keywords
             FROM kb_entries
             WHERE status = 1
               AND (question LIKE ? OR answer LIKE ? OR keywords LIKE ?)

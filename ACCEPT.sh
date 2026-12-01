@@ -7,9 +7,11 @@ P=${V335_PHP:-/Applications/MAMP/bin/php/php8.3.30/bin/php}
 cd "$D"
 
 # 1. 语法
+# v3.38: PromptEngine.php 补入 lint 清单（此前缺失；CodeBuddy 合并审 2026-12-01 发现）
 for f in api/wecom_kf_token.php api/wecom_kf_order_guide.php api/OrderGuidePick.php \
          api/Workflow/OrderQueryWorkflow.php \
-         api/ReplyRenderer.php api/ChatPipeline.php api/CenterRoom.php api/wecom_kf.php; do
+         api/ReplyRenderer.php api/ChatPipeline.php api/CenterRoom.php api/wecom_kf.php \
+         api/PromptEngine.php; do
   "$P" -l "$f" >/dev/null
 done
 echo "[1] php -l: 9 files OK"
