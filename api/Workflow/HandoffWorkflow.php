@@ -6,7 +6,8 @@
  *
  * 处理 HandoffTriggers 命中的消息
  * 不再写 human_handoffs 表，不再切真人客服
- * 统一回复"请拨打 400-155-9959 联系管家"
+ * 统一回复 PromptEngine::handoffReply($config)（后台 agent.handoff.reply 可改；
+ * 当前口径为三个管家手机号，苏鸣 2026-12-02 拍板。原为 400-155-9959，已停用）
  *
  * Intent HUMAN 分类和 HandoffTriggers 词库保留（意图识别继续跑）
  */

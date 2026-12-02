@@ -1940,7 +1940,11 @@ function loadAgentConfig(force) {
       // v3.24：转人工兜底话术 —— 唯一可编辑且实时生效的配置项
       var handoffRaw = c['agent.handoff.reply'] || '';
       var handoffUsingDefault = !String(handoffRaw).trim();
-      var handoffShown = handoffUsingDefault ? '请拨打 400-155-9959 联系管家～' : String(handoffRaw);
+      // v3.40：默认话术展示值同步为三个管家手机号（苏鸣 2026-12-02 拍板，原为 400-155-9959）。
+      // 必须与 api/PromptEngine.php 的 HANDOFF_REPLY_DEFAULT 逐字一致，否则后台显示与实际回复不一致。
+      // 注：生产 agent.handoff.reply 已有值 → 此处走 String(handoffRaw) 分支；
+      //     但配置一旦被清空，这里就是运营看到的"默认值"，写错会误导回 400。
+      var handoffShown = handoffUsingDefault ? '请拨打电话联系管家：\n橙子：15676161693\n小雨：17677192204\n小莉：18577842171' : String(handoffRaw);
       var handoffSafe = handoffShown.replace(/<\//g, '<\\/');
       html += agentCard('转人工兜底话术（可编辑）',
         '<div class="form-group">' +
