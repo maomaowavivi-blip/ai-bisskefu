@@ -463,8 +463,13 @@ final class OrderGuidePick
             $slots = json_encode(['reasoning' => $reasoning], JSON_UNESCAPED_UNICODE);
             $stmt->execute([$sessionId, $channel, Intent::ORDER_QUERY, 0.9, $slots,
                 'OrderGuidePick', 'text', 'user', $message, 0, $visitorHash, $ip, 0]);
-            $stmt->execute([$sessionId, $channel, Intent::ORDER_QUERY, 0.9, $slots,
-                'OrderGuidePick', 'text', 'assistant', $replyText, 0, $visitorHash, $ip, 0]);
+            // v3.41 企微渠道不写 assistant 行：选房轮的 $replyText 由 wecom_kf.php 常规路径发出，
+            // 发出那一刻由 logWecomSentText 按**实发原文**入库（含 :362 的 600 字截断结果）。
+            // 两处都写会变成同一句话存两行 —— 苏鸣要求「和客人看到一模一样」，一行不多也是硬要求。
+            if ($channel !== 'wechat_kf') {
+                $stmt->execute([$sessionId, $channel, Intent::ORDER_QUERY, 0.9, $slots,
+                    'OrderGuidePick', 'text', 'assistant', $replyText, 0, $visitorHash, $ip, 0]);
+            }
         } catch (\Throwable $e) {
             error_log('[OrderGuidePick] writePickChatLog failed: ' . $e->getMessage());
         }

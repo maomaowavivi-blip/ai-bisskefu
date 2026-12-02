@@ -13,15 +13,19 @@ for f in api/wecom_kf_token.php api/wecom_kf_order_guide.php api/OrderGuidePick.
          api/ReplyRenderer.php api/ChatPipeline.php api/CenterRoom.php api/wecom_kf.php \
          api/PromptEngine.php \
          api/config.php api/CenterApi.php api/helpers/order_candidate.php \
-         api/Workflow/RoomQueryWorkflow.php; do
+         api/Workflow/RoomQueryWorkflow.php \
+         scripts/test_v341_wecom_chatlog_parity.php; do
   "$P" -l "$f" >/dev/null
 done
-echo "[1] php -l: 13 files OK"
+echo "[1] php -l: 14 files OK"
 
 # 2. 单测（含 v3.35.2 中文+订单号混合识别，须全绿）
 #    v3.40 补入 test_v340_order_fail_reply（查单失败话术四分支 + 三条话术红线 + 手机号判据边界）
+#    v3.41 补入 test_v341_wecom_chatlog_parity（聊天记录的保真）：
+#      后台必须 = 客人实收原文（不加工）＋ 客人收到几条就存几行（一行不少）
+#      ＋ 企微不再存「客人没单独收到」的那句（一行不多）
 for t in test_v335_order_stage test_v335_order_pick_match test_v335_order_guide_messages test_v335_mixed_order_input \
-         test_v340_order_fail_reply; do
+         test_v340_order_fail_reply test_v341_wecom_chatlog_parity; do
   "$P" "scripts/$t.php" >/dev/null
   echo "[2] $t: OK"
 done

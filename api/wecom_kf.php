@@ -495,8 +495,14 @@ function processKfEvent(string $eventToken, string $useOpenKfId): void
                 ): void {
                     $type = (string)($gm['type'] ?? '');
                     if ($type === 'text') {
-                        if (sendKfMessage($from, (string)($gm['content'] ?? ''), $useOpenKfId)) {
+                        $ogText = (string)($gm['content'] ?? '');
+                        if (sendKfMessage($from, $ogText, $useOpenKfId)) {
                             if (($gm['meta'] ?? '') === 'guide') $guideTextSent++;
+                            // v3.41：发出去的每一条文字都按**原文**入库（苏鸣「和客人看到一模一样，不可以加工」）。
+                            // 改之前 M1（你的分时段引导文字+订单信息）发出去了但库里一个字没有，
+                            // 只有一句「已发送入住指引：文字 + N 图」的猜谜记号。
+                            logWecomSentText($db, $sessionId, $ogText, $from, requestClientIp(),
+                                'OrderGuideDelivery', (($gm['meta'] ?? '') === 'guide') ? 'guide' : 'text');
                         } else {
                             $textFailed = true; // 文字失败：不断发卡、留给微信重试
                             wecom_kf_log('order guide text send failed meta=' . (string)($gm['meta'] ?? ''));
@@ -522,7 +528,13 @@ function processKfEvent(string $eventToken, string $useOpenKfId): void
             } else {
                 $plan = roomCardTextPlan($hasCards, $hasCards ? null : $cardBizMsg, (string)$replyText);
                 foreach ($plan as $text) {
-                    if (!sendKfMessage($from, $text, $useOpenKfId)) $textFailed = true;
+                    if (sendKfMessage($from, $text, $useOpenKfId)) {
+                        // v3.41：实发文字按原文入库（发卡路径 workflow 标 RoomCardDelivery，与既有发卡事件行一致）。
+                        // 这里既包含订单信息那条，也包含「中台给出的未发卡原因」那条 —— 两条都是客人实收。
+                        logWecomSentText($db, $sessionId, (string)$text, $from, requestClientIp(), 'RoomCardDelivery', 'text');
+                    } else {
+                        $textFailed = true;
+                    }
                 }
                 if ($textFailed) {
                     // 文本失败不断发卡（卡是核心交付）；只记日志
@@ -536,11 +548,11 @@ function processKfEvent(string $eventToken, string $useOpenKfId): void
 
                 // 2 张及以上:加文字引导(避免客户不知道有几间房)
                 if ($cardCount >= 2) {
-                    sendKfMessage(
-                        $from,
-                        sprintf('您一共订了 %d 间房,以下是各房间的云房卡～', $cardCount),
-                        $useOpenKfId
-                    );
+                    $roomCountTip = sprintf('您一共订了 %d 间房,以下是各房间的云房卡～', $cardCount);
+                    if (sendKfMessage($from, $roomCountTip, $useOpenKfId)) {
+                        // v3.41：这条此前**完全没入库**，房管端看不到客人收到的这句话
+                        logWecomSentText($db, $sessionId, $roomCountTip, $from, requestClientIp(), 'RoomCardDelivery', 'text');
+                    }
                 }
             }
 
@@ -585,7 +597,12 @@ function processKfEvent(string $eventToken, string $useOpenKfId): void
             // 不会再单独收到「暂时没有查找到您的云房卡」那一句。这是刻意取舍，不是漏写。
             if ($hasCards && !$roomCardSent && !is_array($orderGuide)) {
                 $failTip = $plan[1] ?? '暂时没有查找到您的云房卡，请稍后重试或联系管家。';
-                if (!sendKfMessage($from, $failTip, $useOpenKfId)) $textFailed = true;
+                if (sendKfMessage($from, $failTip, $useOpenKfId)) {
+                    // v3.41：发卡全败时给客人的这句提示，此前只发不存
+                    logWecomSentText($db, $sessionId, (string)$failTip, $from, requestClientIp(), 'RoomCardDelivery', 'text');
+                } else {
+                    $textFailed = true;
+                }
             }
 
             // v3.34：发卡事件写 chat_logs（成败都写），房管端「客人咨询记录」可见
@@ -615,14 +632,14 @@ function processKfEvent(string $eventToken, string $useOpenKfId): void
             }
 
             // v3.35 chat_logs 事件行（§7.6.5）：指引发送成功写 assistant 事件，内容只用展示名
-            if (is_array($orderGuide) && ($guideTextSent > 0 || $guideImgSent > 0)) {
-                $ogWhat = [];
-                if ($guideTextSent > 0) $ogWhat[] = '文字';
-                if ($guideImgSent > 0)  $ogWhat[] = $guideImgSent . ' 图';
+            // v3.41 改口径：引导**文字**已经由 logWecomSentText 按原文单独入库了，
+            // 这一行现在只负责代表「图片」（苏鸣：图片/视频不用重复，用一行文字代替即可）。
+            // 原来写成「已发送入住指引：文字 + 1 图」会让房管以为文字没存、且与原文行重复。
+            if (is_array($orderGuide) && $guideImgSent > 0) {
                 $ogRoom = trim((string)($orderGuide['rooms'][0]['display_name'] ?? ''));
                 writeGuideChatEvent(
                     $db, $sessionId,
-                    '已发送入住指引：' . implode(' + ', $ogWhat) . ($ogRoom !== '' ? '（房间：' . $ogRoom . '）' : ''),
+                    '已发入住指引图片 ' . $guideImgSent . ' 张' . ($ogRoom !== '' ? '（房间：' . $ogRoom . '）' : ''),
                     $from, requestClientIp()
                 );
             }
@@ -658,6 +675,18 @@ function processKfEvent(string $eventToken, string $useOpenKfId): void
         if ($sent) {
             if ($msgId !== '') markMsgProcessed($msgId);
             wecom_kf_log('Replied to user=' . substr(sha1($from), 0, 10));
+
+            // v3.41：这一条是「普通问答 / 知识问答 / 选房轮指引文字」真正发给客人的原文。
+            // 企微渠道 ChatPipeline 与 OrderGuidePick 已不再自行写 assistant 行，
+            // 所以这里是唯一记录点 —— 存的是**发出去的那个字符串**（含 :362 的 600 字截断结果），
+            // 而不是系统内部准备的完整版。workflow 沿用本轮真实值，房管端归类口径不变。
+            if (!$skipEmptyReply) {
+                logWecomSentText(
+                    $db, $sessionId, (string)$replyText, $from, requestClientIp(),
+                    (string)($result['data']['workflow'] ?? 'wecom_kf'),
+                    (string)($result['data']['rendered_type'] ?? 'text')
+                );
+            }
 
             // v3.35 选房轮（P1-5 / §5.4.2）：指引文字就是上面的 $replyText，已经由常规路径发出
             // ——通道层在选房轮**只补发选中房源的图片，不另发文字**（否则双发）。
@@ -840,6 +869,20 @@ function handleEnterSession(PDO $db, array $evt, string $useOpenKfId): bool
 
     wecom_kf_log('enter_session: welcome sent, kf=' . substr(sha1($useOpenKfId), 0, 10)
         . ' msgid=' . (string)($resp['msgid'] ?? ''));
+
+    // v3.41：欢迎语也是「客人实际收到的文字」，此前只发不存 → 房管端看不到这一句。
+    // 会话 id 与正常对话同一算法（processKfEvent :316 'wecom_kf_'+sha1($from)[0,16]），
+    // 所以欢迎语会落在客人这通对话的最前面，不会变成孤立会话。
+    // 存的是**真发出去的那个 $text**（含 2048 字节 mb_strcut 截断结果），一字不加工。
+    logWecomSentText(
+        $db,
+        'wecom_kf_' . substr(sha1($externalUserId), 0, 16),
+        $text,
+        $externalUserId,
+        requestClientIp(),
+        'Welcome',
+        'text'
+    );
     return true;
 }
 
@@ -1233,4 +1276,67 @@ function writeGuideChatEvent(PDO $db, string $sessionId, string $content, string
     } catch (\Throwable $e) {
         error_log('[wecom_kf] guide chat_logs event failed: ' . $e->getMessage());
     }
+}
+
+/**
+ * v3.41 — 把「实际发给客人的每一条文字」按原文写入 chat_logs
+ *
+ * 口径来源（苏鸣 2026-12-02，两条原话）：
+ *   「我想看到和客户看到一模一样的文字内容，你不可以加工的！」
+ *   「图片和视频可以不给我重复，用已发入住指引图片，指引视频文字代替。其他的文字内容都要给我看全。」
+ *
+ * 为什么必须有这个函数（改之前的真实缺陷）：
+ *   企微一轮通常发 2~5 条消息，但库里只有 ChatPipeline 写的那 1 行，而且那行是
+ *   「系统准备说的话」，**通道层把它换成 M1（引导文字+订单信息合并）后并未单独发出**
+ *   （见本文件 :630 「视为本次已回复」）。结果是：
+ *     ① 客人收到的引导文字原文 → 库里没有
+ *     ② 库里存的那行「订单查询成功…」 → 客人其实没单独收到
+ *   即「后台看到的 ≠ 客人看到的」。qa 独立审计 + 本次代码核对已坐实（AGENTS.md §17）。
+ *
+ * 四条铁律：
+ *   1) **原样入库**：不 trim、不截断、不加前后缀、不改标点。调用方传进来的必须是
+ *      真的发出去的那个字符串（含通道层 600 字截断后的结果 —— 客人看到的是截过的，
+ *      库里也存截过的，存"完整版"就算加工）。
+ *   2) **一行不多**：企微渠道 Pipeline 与 OrderGuidePick 都不再自己写 assistant 行
+ *      （见 ChatPipeline::writeChatLog / OrderGuidePick::writePickChatLog 的配套注释），
+ *      记录唯一来源 = 本函数 = 发出去的东西。
+ *   3) **顺序天然正确**：房管端 openapi_room_chats.php:165 是 `ORDER BY session_id, id ASC`，
+ *      本函数在「发送成功」那一刻调用 → 写入顺序 = 客人收到顺序。
+ *   4) **只记文字**：图片/视频/卡片各由一行占位文字代表（writeGuideChatEvent 事件行 /
+ *      v37 writeRoomCardChatEvent 发卡事件行），不重复推媒体。
+ *
+ * 发送失败（sendKfMessage 返 false）时调用方不得调用本函数 —— 客人没收到就不该有记录。
+ * 写库失败一律 fail-open：消息已经发出去了，日志绝不能反过来阻断发送。
+ */
+if (!function_exists('logWecomSentText')) {
+function logWecomSentText(
+    PDO $db,
+    string $sessionId,
+    string $content,
+    string $visitorHash,
+    string $ip,
+    string $workflow = 'wecom_kf',
+    string $renderType = 'text'
+): void {
+    if (trim($content) === '') return;   // 空内容企微不发，也不记
+    try {
+        // §3.7 硬红线：日志里不得出现门锁/保洁密码等字段值（对客文字本不该有，这里只是兜底）
+        $masked = preg_replace(
+            '/(lock_password|cleaning_password|room_password|owner|lock_user_name)\s*[:=：]\s*[^\s,，;；]+/iu',
+            '$1=[已屏蔽]',
+            $content
+        );
+        if (!is_string($masked)) $masked = $content;   // preg_replace 异常时退回原文，绝不丢内容
+        $stmt = $db->prepare(
+            'INSERT INTO chat_logs (session_id, channel, workflow, rendered_type, role, content, has_verified, visitor_hash, source_ip, tokens)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        );
+        $stmt->execute([
+            $sessionId, 'wechat_kf', $workflow, $renderType, 'assistant',
+            $masked, 0, $visitorHash, $ip, 0,
+        ]);
+    } catch (\Throwable $e) {
+        error_log('[wecom_kf] sent-text chat_logs write failed: ' . $e->getMessage());
+    }
+}
 }

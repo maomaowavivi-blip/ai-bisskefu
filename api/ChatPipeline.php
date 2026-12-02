@@ -234,21 +234,32 @@ final class ChatPipeline
                 0,
             ]);
             // assistant reply
-            $stmt->execute([
-                $sessionId,
-                $channel,
-                $intentCtx->intent,
-                $intentCtx->confidence,
-                json_encode($intentCtx->slots, JSON_UNESCAPED_UNICODE),
-                $result->workflowName,
-                $result->renderType,
-                'assistant',
-                $result->text,
-                $result->isVerified ? 1 : 0,
-                $visitorHash,
-                $ip,
-                0,  // Pipeline 不算 tokens（统计成本改用 callAI usage）
-            ]);
+            // v3.41 企微渠道例外：**不在这里写 assistant 行**。
+            // 原因（苏鸣 2026-12-02 要求「后台要和客人看到一模一样的文字，不可以加工」）：
+            //   $result->text 是「系统准备说的话」，但企微通道层经常不原样发它 ——
+            //   查单成功时它被 M1（分时段引导文字 + 订单信息）取代且**不再单独发送**
+            //   （wecom_kf.php 「视为本次已回复」），客人其实没收到这一句；
+            //   而真正发出的 M1/间数引导/发卡原因/失败提示此前一个字都没存。
+            //   所以企微的 assistant 记录改由 wecom_kf.php:logWecomSentText 在
+            //   **每条消息发送成功的那一刻**按原文写入：一行不少、一行不多、顺序=客人收到顺序。
+            //   user 行照旧（客人说的话本来就原文入库）。其他渠道（web/H5/openapi）行为完全不变。
+            if ($channel !== 'wechat_kf') {
+                $stmt->execute([
+                    $sessionId,
+                    $channel,
+                    $intentCtx->intent,
+                    $intentCtx->confidence,
+                    json_encode($intentCtx->slots, JSON_UNESCAPED_UNICODE),
+                    $result->workflowName,
+                    $result->renderType,
+                    'assistant',
+                    $result->text,
+                    $result->isVerified ? 1 : 0,
+                    $visitorHash,
+                    $ip,
+                    0,  // Pipeline 不算 tokens（统计成本改用 callAI usage）
+                ]);
+            }   // v3.41：企微渠道跳过 assistant 行的 if 收尾
         } catch (\Throwable $e) {
             error_log('[ChatPipeline] writeChatLog failed: ' . get_class($e));
         }
