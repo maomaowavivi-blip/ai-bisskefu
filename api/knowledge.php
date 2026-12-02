@@ -15,6 +15,27 @@ require_once __DIR__ . '/PromptEngine.php';
 require_once __DIR__ . '/KnowledgeBaseSeed.php';
 require_once __DIR__ . '/embedding.php';
 
+/**
+ * v3.39：知识库答案强制转纯文本（save 与 CSV import 共用，CodeBuddy P1-2：堵住导入旁路）。
+ * 全渠道消费端（企微 text 消息 / web textContent / 房管记录）都不渲染 HTML，
+ * 标签会被原样直答给客人（2026-12-01 生产清过 27 条）。
+ * 链路：br(含属性)与 p 开闭标签转换行 → strip_tags → 实体解码 → 二次 strip_tags
+ *       （&lt;img ...&gt; 这类实体解码后成的标签也剥掉，保证库内永无标签结构）→ 压缩连续空行。
+ * 已知取舍（CodeBuddy P2 留档）：单次解码下 &amp;lt; 得字面 &lt;（双重编码不追平）；
+ * 文本里成对的 <比较词> 会被当标签剥掉（民宿话术概率极低，接受）。
+ */
+function kbAnswerToPlain(string $answer): string
+{
+    $answer = preg_replace('#<br[^>]*>#i', "\n", $answer);
+    $answer = preg_replace('#</?p[^>]*>#i', "\n", $answer);
+    $answer = strip_tags($answer);
+    $answer = html_entity_decode($answer, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    $answer = strip_tags($answer);
+    // trim 默认字符表不含 U+00A0(nbsp)/U+200B(零宽空格)/U+FEFF(BOM)——网页复制常见隐形字符，
+    // 不显式列入会让"伪非空"答案落库、客人收到隐形消息（CodeBuddy P1-1 的 &nbsp; 边界）。
+    return trim(preg_replace("/\n{3,}/", "\n\n", $answer), " \t\n\r\0\x0B" . "\xc2\xa0\xe2\x80\x8b\xef\xbb\xbf");
+}
+
 $action = $_GET['action'] ?? '';
 $body   = getBody();
 $db     = getDB();
@@ -96,10 +117,16 @@ if ($action === 'save') {
     $similar    = $body['similar_questions'] ?? null;
     $status     = intval($body['status'] ?? 1);
 
-    if (!$question || !$answer) fail('问题和答案不能为空');
+    if (!$question) fail('问题和答案不能为空');
 
-    // XSS 防护：富文本只保留安全标签
-    $answer = strip_tags($answer, '<p><br><b><strong><i><em><u><s><a><ul><ol><li><table><tr><td><th><thead><tbody><tfoot><caption><colgroup><col><blockquote><pre><code><h1><h2><h3><h4><h5><h6><span><div><hr><img><sup><sub><del><ins>');
+    // v3.39：答案强制转纯文本。全渠道消费端（企微 text / web textContent / 房管记录）都不渲染 HTML，
+    // 旧版白名单保留 <p> 等标签只会把标签原样发给客人（2026-12-01 生产清过 27 条）。
+    // 粘贴 Word/网页富文本进来也自动降为纯文本。CodeBuddy 审查修正（v3.39.1）：
+    //  - 先转换、后非空校验：<p></p>/&nbsp; 这类"伪非空"转换后为空，必须拦下，否则客人收到空直答
+    //  - 长度上限 2000 字：防超长输入顶爆 TEXT 列/企微额度
+    $answer = kbAnswerToPlain($answer);
+    if ($answer === '') fail('问题和答案不能为空（答案不能只含 HTML 标签或空白字符）');
+    if (mb_strlen($answer) > 2000) fail('答案超过 2000 字（当前 ' . mb_strlen($answer) . ' 字），请精简后保存');
 
     $similarJson = $similar ? json_encode($similar, JSON_UNESCAPED_UNICODE) : null;
 
@@ -223,12 +250,16 @@ if ($action === 'import') {
 
     while (($row = fgetcsv($fh)) !== false) {
         $question   = trim($row[0] ?? '');
-        $answer     = trim($row[1] ?? '');
+        $answer     = kbAnswerToPlain(trim($row[1] ?? ''));   // v3.39：导入同走纯文本转换链（CodeBuddy P1-2 堵旁路）
         $keywords   = trim($row[2] ?? '');
         $categoryName = trim($row[3] ?? '');
 
         if (!$question || !$answer) {
             $skip++;
+            continue;
+        }
+        if (mb_strlen($answer) > 2000) {
+            $errors[] = '第' . ($success + $skip + count($errors) + 2) . '行答案超过2000字，已跳过';
             continue;
         }
 
