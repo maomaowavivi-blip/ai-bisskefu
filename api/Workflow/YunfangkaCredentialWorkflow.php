@@ -21,7 +21,9 @@ final class YunfangkaCredentialWorkflow extends AbstractWorkflow
     public function handle(): WorkflowResult
     {
         // v3.8:文本引导,绝不返回密码
-        $reply = "WiFi 密码、门锁密码、押金缴纳及公安验证,请在小程序内查看 👇\n\n";
+        // v3.39.3(苏鸣 2026-12-02 拍板):话术统一叫"云房卡"——KB 条目与后台引导均用"云房卡"口径，
+        // "小程序"实为同一入口(下方 urlLink 即云房卡小程序链接)，叫法统一免客人混淆。
+        $reply = "WiFi 密码、门锁密码、押金缴纳及公安验证,请在云房卡中查看 👇\n\n";
         $reply .= self::URL_LINK;
 
         return WorkflowResult::text($reply, 'YunfangkaCredentialWorkflow');
