@@ -529,6 +529,27 @@ function processKfEvent(string $eventToken, string $useOpenKfId): void
                     wecom_kf_log('roomcard accompanying text send failed');
                 }
 
+                // v3.40 — 查单失败时补发三个管家手机号
+                // 背景（本地代码核对 + qa 独立审计 2026-12-02）：
+                //   该渠道 Pipeline 的查单失败话术被 roomCardTextPlan 有意抑制
+                //   （v37:146 严格相等去重，口径「只发一条，不重复」），
+                //   客人实收只有中台 msg（如「未找到该渠道订单号，请核对后重试」）——**里面没有管家电话**。
+                //   生产实测客人因此只能反复重试同一订单号（同一号最多重复发 83 次）。
+                //   苏鸣 2026-12-02 拍板：联系入口全部收敛到三个管家手机号 → 这里补一条联系方式。
+                // 只在「查单失败兜底」时补；发卡成功/有中台原因可解释的正常轮次不补，避免每轮多一条噪音。
+                // 号码唯一来源 PromptEngine::handoffReply()（读后台 agent.handoff.reply），禁硬编码（AGENTS.md §10）。
+                if ((string)$replyText === ORDER_NOT_FOUND_REPLY) {
+                    $v340Handoff = '';
+                    try {
+                        $v340Handoff = trim((string)\PromptEngine::handoffReply(null, $db));
+                    } catch (\Throwable $e) {
+                        wecom_kf_log('v3.40 handoff reply read failed: ' . $e->getMessage());
+                    }
+                    if ($v340Handoff !== '' && !sendKfMessage($from, $v340Handoff, $useOpenKfId)) {
+                        wecom_kf_log('v3.40 handoff contact append send failed');
+                    }
+                }
+
                 // 2 张及以上:加文字引导(避免客户不知道有几间房)
                 if ($cardCount >= 2) {
                     sendKfMessage(

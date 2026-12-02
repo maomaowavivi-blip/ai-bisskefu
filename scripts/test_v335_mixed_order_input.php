@@ -77,14 +77,30 @@ check('多段数字取首个（与发卡链路同口径）',
     extractOrderCandidate('123456789 987654321') === '123456789');
 check('字母+数字订单号保原文（extractOrderCandidate 比 SidecarIntent 版安全）',
     extractOrderCandidate('ABC12345678') === '');
-// qa 方案审：裸前缀 `order_query:` 因正则 `(.+)` 要求至少一字符 → 走不到引导分支，
-// 原文送中台 → NOT_FOUND。这是补丁前的既有行为，必须逐字节不变（防悄悄变化）。
-check('order_query: 裸前缀 → NOT_FOUND 逐字节不变', (function () use ($db) {
+// v3.40 行为变更（有意，非回归）：web/H5 渠道的查单失败话术重写。
+// 旧断言要求逐字节等于 ORDER_NOT_FOUND_REPLY；v3.40 起 web 端走 orderNotFoundReply() 分支话术
+// （删「云房卡」——客人问的是订单；删「请稍后重试」——它导致同一订单号重复发 83 次；补三个管家手机号）。
+// 常量的逐字节相等契约**保留在企微渠道**（那边 v37:146 靠它去重，见下面协议锁断言）。
+check('order_query: 裸前缀(web) → 新查无此单话术', (function () use ($db) {
     $ctx = new IntentContext();
     $ctx->intent = Intent::ORDER_QUERY;
     $ctx->slots['original_message'] = 'order_query:';
     $ctx->slots['channel'] = 'web';
     $wf = new OrderQueryWorkflow($db, new AgentConfig($db), $ctx, [], 'bare_prefix', '', '127.0.0.1');
+    $t = $wf->handle()->text;
+    return mb_strpos($t, '没有查到这笔订单') !== false
+        && mb_strpos($t, '订单详情页') !== false;
+})());
+
+// ── 协议锁（v3.40 新增，防后人改坏去重协议 → 线上双发矛盾消息）──
+// 企微渠道必须**逐字节**返回常量，否则 wecom_kf_roomcard_v37.php:146 相等判断失效
+// → 我们的话术与中台 msg 两条同时发出（「您的订单已收到」vs「未找到该渠道订单号」互相矛盾）。
+check('协议锁：wechat_kf 渠道查单失败必须逐字节等于 ORDER_NOT_FOUND_REPLY', (function () use ($db) {
+    $ctx = new IntentContext();
+    $ctx->intent = Intent::ORDER_QUERY;
+    $ctx->slots['original_message'] = 'order_query:';
+    $ctx->slots['channel'] = 'wechat_kf';
+    $wf = new OrderQueryWorkflow($db, new AgentConfig($db), $ctx, [], 'wecom_lock', '', '127.0.0.1');
     return $wf->handle()->text === ORDER_NOT_FOUND_REPLY;
 })());
 
@@ -92,10 +108,17 @@ check('order_query: 裸前缀 → NOT_FOUND 逐字节不变', (function () use (
 [$text] = $runQuery('order_query:123456789');
 check('order_query: 前缀仍正常', mb_strpos($text, '订单查询成功') !== false);
 
-// ── 4. 不误伤：纯文字非订单号仍返回 ORDER_NOT_FOUND ──
+// ── 4. 不误伤：纯文字非订单号仍走查无此单兜底（v3.40 起为 web 分支话术）──
 [$text] = $runQuery('今天天气不错');
-check('非订单号文字 → 维持 ORDER_NOT_FOUND 兜底',
-    $text === ORDER_NOT_FOUND_REPLY);
+check('非订单号文字 → 维持查无此单兜底（web 新话术）',
+    mb_strpos($text, '没有查到这笔订单') !== false);
+
+// ── 5. v3.40 话术红线：查单失败话术不得再出现「云房卡」「请稍后重试」 ──
+[$text] = $runQuery('今天天气不错');
+check('红线：查单失败话术不含「云房卡」', mb_strpos($text, '云房卡') === false);
+check('红线：查单失败话术不含「请稍后重试」', mb_strpos($text, '请稍后重试') === false);
+check('红线：常量新文案不含「云房卡」', mb_strpos(ORDER_NOT_FOUND_REPLY, '云房卡') === false);
+check('红线：常量新文案不含「请稍后重试」', mb_strpos(ORDER_NOT_FOUND_REPLY, '请稍后重试') === false);
 
 echo "\n== mixed order input: $pass passed, $fail failed ==\n";
 exit($fail === 0 ? 0 : 1);

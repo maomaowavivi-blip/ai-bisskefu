@@ -21,6 +21,8 @@ require_once __DIR__ . '/AbstractWorkflow.php';
 require_once __DIR__ . '/../CenterApi.php';
 // v3.35.2：中文/文字前后缀 + 订单号混合输入的提取（发卡链路用的同一函数，两条链路口径统一）
 require_once __DIR__ . '/../helpers/order_candidate.php';
+// v3.40：查单失败话术要用 PromptEngine::handoffReply() 取管家联系话术（与转人工同源）
+require_once __DIR__ . '/../PromptEngine.php';
 
 final class OrderQueryWorkflow extends AbstractWorkflow
 {
@@ -49,6 +51,44 @@ final class OrderQueryWorkflow extends AbstractWorkflow
             'has_guide'     => ($steps !== []),
             'steps'         => $steps,
         ];
+    }
+
+    /**
+     * v3.40 — 重复发送同一订单号的提示
+     *
+     * 背景（生产实测）：客人重复发送同一订单号 **83 次**，
+     * 因为旧话术写着「请稍后重试」→ 客人以为再发一次就能查到。
+     * 现在话术不再引导重试，再加一句明确告知，避免第三次重复。
+     *
+     * 判据：从 chat_logs 数本会话最近 10 分钟内有多少条**客人发的**同号消息。
+     * ⚠️ 不用 session_order_links：那张表只在**查单成功**时写入，
+     *    查单失败的订单号根本不会入库 → 恰恰检测不到我们最想拦的重复。
+     * ⚠️ 时间窗锚 MySQL 钟（NOW()）：chat_logs.created_at 出自 MySQL CURRENT_TIMESTAMP，
+     *    与 NOW() 同源，免疫生产 PHP=UTC / MySQL=CST 差 8 小时（AGENTS.md §15）。
+     *
+     * 失败一律 fail-open（返回空串 = 不加提示），绝不影响主流程。
+     */
+    private function repeatHint(PDO $db, string $orderNo): string
+    {
+        $orderNo = trim($orderNo);
+        if ($orderNo === '') return '';
+        try {
+            // 只数 role='user' 的消息：本轮这条还没写进 chat_logs（Pipeline 在 Workflow 之后才写），
+            // 所以查到 >=1 条就说明是"之前已经发过同一个号"。
+            $stmt = $db->prepare(
+                "SELECT COUNT(*) c FROM chat_logs
+                 WHERE session_id = ? AND role = 'user' AND channel = 'wechat_kf'
+                   AND content = ?
+                   AND created_at >= DATE_SUB(NOW(), INTERVAL 10 MINUTE)"
+            );
+            $stmt->execute([$this->sessionId, $orderNo]);
+            $c = intval($stmt->fetchColumn() ?: 0);
+            if ($c <= 0) return '';
+            return '您刚已发送过这个订单号，我们正在核实中，请勿重复发送。';
+        } catch (\Throwable $e) {
+            error_log('[OrderQueryWorkflow] repeatHint failed: ' . $e->getMessage());
+            return '';
+        }
     }
 
     public function handle(): WorkflowResult
@@ -80,8 +120,10 @@ final class OrderQueryWorkflow extends AbstractWorkflow
         }
 
         // v3.26:数据中台订单查询(取代已下线的旧 apicenter channelOrder / 自建网关)
+        // v3.40：透出中台业务消息（$bizMsg），用于区分「查无此单」/「未到入住日」/「接口异常」
+        $bizMsg = null;
         try {
-            $orderResult = CenterApi::orderByChannelOrderId($this->db, $orderNo);
+            $orderResult = CenterApi::orderByChannelOrderId($this->db, $orderNo, $bizMsg);
         } catch (\Throwable $e) {
             error_log('[OrderQueryWorkflow] CenterApi failed: ' . $e->getMessage());
             $orderResult = null;
@@ -89,10 +131,32 @@ final class OrderQueryWorkflow extends AbstractWorkflow
 
         // 查单失败(订单不存在 / 中台异常)
         if (!$orderResult || empty($orderResult['order'])) {
-            return WorkflowResult::text(
-                ORDER_NOT_FOUND_REPLY,
-                'OrderQueryWorkflow'
+            $channel = (string)($this->intentCtx->slots['channel'] ?? '');
+
+            // ── 企微渠道：必须**逐字节**返回协议哨兵常量 ORDER_NOT_FOUND_REPLY ──
+            // 依据（qa 独立审计 + 本地代码核对，2026-12-02）：
+            //   ① api/wecom_kf_roomcard_v37.php:146 用严格相等判断「Pipeline 已给过兜底 → 不再重复发」，
+            //      换成任何别的句子该判断即失效 → 我们的话术 + 中台 msg **两条同时发出且互相矛盾**
+            //      （「您的订单已收到」 vs 「未找到该渠道订单号」），客人直接看到自相矛盾。
+            //   ② 该渠道客人**实收的是中台 msg**（centerRoomCardReply 原样透传，AGENTS.md §17），
+            //      本函数的分支话术在企微到不了客人 —— 改这里只改日志，不改体验。
+            //      所以三个管家手机号改由 wecom_kf.php 层补发（见该文件 v3.40 补发块）。
+            // ⚠️ chat_logs 里记录的是本函数的返回值，**不等于客人实收**（AGENTS.md §17）。
+            if ($channel === 'wechat_kf') {
+                return WorkflowResult::text(ORDER_NOT_FOUND_REPLY, 'OrderQueryWorkflow');
+            }
+
+            // ── web / openapi / H5：replyText 就是客人看到的正文，分支话术在这里才真正生效 ──
+            // 生产实测（企微 417 轮提问，112 轮查单失败）：旧统一文案「暂时没有查找到您的云房卡，
+            // 请稍后重试或联系管家。」在 H5 端是客人实收，两个问题：
+            //   ①客人查的是订单却说「云房卡」 ②「请稍后重试」反向引导 → 同一订单号重复发 83 次
+            $replyText = orderNotFoundReply(
+                $orderNo,
+                $bizMsg,
+                $this->repeatHint($this->db, $orderNo),
+                PromptEngine::handoffReply($this->config, $this->db)
             );
+            return WorkflowResult::text($replyText, 'OrderQueryWorkflow');
         }
 
         $orderData  = $orderResult['order'];
@@ -294,5 +358,81 @@ if (!function_exists('orderStage')) {
         if ($today <  $ci) return 'precheckin';
         if ($today <= $co) return 'during';
         return 'after';
+    }
+}
+
+/**
+ * v3.40 — 查单失败时的话术分流（纯函数，可本地单测）
+ *
+ * 背景（生产实测 2026-12-02，企微渠道 417 轮客人提问）：
+ *   90 次查单失败全部回同一句「暂时没有查找到您的云房卡，请稍后重试或联系管家。」
+ *   造成两个后果：
+ *     ① 客人查的是**订单**，收到的却是**云房卡**话术 → 困惑
+ *     ②「请稍后重试」是反向引导 → 客人重复发送同一订单号 **83 次**
+ *
+ * 根因是三类混合（生产探针复核 32 个失败样本）：
+ *   - 56% 中台查无此单（订单号无效/未同步）→ 该提示核对订单号
+ *   - 16% 未到入住日（中台按入住日放行）  → 该提示入住当天再查
+ *   - 25% 入住日当天仍查不到（中台同步延迟）→ **不能承诺"当天一定能查"**
+ *
+ * 三条硬红线（单测必须断言）：
+ *   1. 回复里不得出现「请稍后重试」（反向引导）
+ *   2. 回复里不得出现「云房卡」（客人查的是订单）
+ *   3. 不得承诺「入住当天一定能查到」
+ *
+ * @param string      $orderNo    订单号候选（已从消息里提取）
+ * @param string|null $bizMsg     中台业务消息（可为空）
+ * @param string      $repeatHint 重复发送提示（空串=不重复）
+ * @param string      $handoff    管家联系话术（来自 PromptEngine::handoffReply）
+ * @return string
+ */
+if (!function_exists('orderNotFoundReply')) {
+    function orderNotFoundReply(
+        string $orderNo,
+        ?string $bizMsg,
+        string $repeatHint = '',
+        string $handoff = ''
+    ): string {
+        $biz  = trim((string)$bizMsg);
+        $hint = trim((string)$repeatHint);
+        $call = trim((string)$handoff);
+
+        // 分支 A：客人发来的是手机号（11 位），不是订单号
+        // 实测：生产 32 个失败样本中 11 位的 6 个全是手机号；中台 1050 单抽样无 11 位订单号
+        if (looksLikeMobileNumber($orderNo)) {
+            $t = "没有收到您的订单号。您发来的是手机号，订单号请在美团／携程／去哪儿的订单详情页找到（是一串较长的数字）。也可以直接点击本对话窗口的「订单查询」按钮。";
+            return $hint !== '' ? $t . "\n" . $hint : $t;
+        }
+
+        // 分支 B：中台明确说「未到入住日 / 入住当天才能生成」→ 订单是在的，只是还没到放行时间
+        if ($biz !== '' && !str_contains($biz, CenterApi::BIZ_MSG_ORDER_NOT_FOUND)
+            && preg_match('/入住|未到|当天|过期|排房/u', $biz) === 1) {
+            // 措辞刻意保守：不说"当天一定能查到"（实测入住日当天也有 8 次失败）
+            //
+            // ⚠️ 不能直接拼中台原话：中台话术含「云房卡」字样（如「入住当天才能自助生成云房卡哦」），
+            //    而客人此刻问的是**订单**（实测 90 次失败都是查单失败，不是发卡失败），
+            //    直引会让客人以为要去办房卡 → 触发红线 2。
+            //    这里只转述"时间未到"这个事实，不带房卡字样。
+            $t = '您的订单已收到，这笔订单在入住当天才会开放查询。';
+            if (preg_match('/过期/u', $biz) === 1) {
+                $t = '这笔订单已过期，已无法查询订单详情。';
+            }
+            $t .= '若当天仍查不到，可以拨管家电话核实。';
+            if ($call !== '') $t .= "\n" . $call;
+            return $hint !== '' ? $t . "\n" . $hint : $t;
+        }
+
+        // 分支 C：中台明确说查无此单
+        if ($biz === CenterApi::BIZ_MSG_ORDER_NOT_FOUND
+            || ($biz !== '' && preg_match('/未找到|查无|不存在|未找到该渠道订单号/u', $biz) === 1)) {
+            $t = '没有查到这笔订单。订单号请在美团／携程／去哪儿的订单详情页核对；若确认无误仍查不到，可以拨管家电话联系房管核实。';
+            if ($call !== '') $t .= "\n" . $call;
+            return $hint !== '' ? $t . "\n" . $hint : $t;
+        }
+
+        // 分支 D：中台无消息或消息不可识别 → 保守口径，不承诺任何时间点
+        $t = '没有查到这笔订单。订单号请在美团／携程／去哪儿的订单详情页核对；若确认无误仍查不到，可以拨管家电话联系房管核实。';
+        if ($call !== '') $t .= "\n" . $call;
+        return $hint !== '' ? $t . "\n" . $hint : $t;
     }
 }

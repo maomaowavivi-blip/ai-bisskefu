@@ -13,6 +13,9 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/AbstractWorkflow.php';
 require_once __DIR__ . '/../RoomQueryFlow.php';
+// v3.40：兜底话术改走 PromptEngine::handoffReply()（与转人工话术同源），
+// 必须在 Workflow 类加载时确保 PromptEngine 已声明，否则会 Class not found。
+require_once __DIR__ . '/../PromptEngine.php';
 
 final class RoomQueryWorkflow extends AbstractWorkflow
 {
@@ -31,7 +34,14 @@ final class RoomQueryWorkflow extends AbstractWorkflow
 
         // RoomQueryFlow::handle 返回 ?array {reply, is_verified, handoff_status, handled, room_pick, ...}
         if ($flowResult === null || empty($flowResult['handled'])) {
-            return WorkflowResult::text('房间信息查询功能暂未上线，请拨打 400-155-9959 联系我们。', 'RoomQueryWorkflow');
+            // v3.40（苏鸣 2026-12-02 拍板）：联系入口全部收敛到三个管家手机号。
+            // 原来这里硬编码 400-155-9959，与 PromptEngine::handoffReply() 的配置话术
+            // 是两套独立来源 → 客人撞到哪条看到哪个号。改为走同一个取值入口，
+            // 运营在后台改一次话术，两处同步生效。
+            return WorkflowResult::text(
+                '房间信息查询功能暂未上线，' . PromptEngine::handoffReply($this->config, $this->db),
+                'RoomQueryWorkflow'
+            );
         }
 
         $reply = (string)($flowResult['reply'] ?? '');

@@ -37,6 +37,15 @@ class CenterApi
     private const CONNECT_TIMEOUT = 5;
 
     /**
+     * v3.40 — 中台「查无此单」的内部标记。
+     *
+     * 中台订单接口在 total=0 时通常返回 code=1 且 msg 为空，
+     * 无法与「接口异常」区分。这里给一个可判定的内部标记，
+     * 由上层翻译成给客人的话术（不直接透出给客人）。
+     */
+    public const BIZ_MSG_ORDER_NOT_FOUND = '__ORDER_NOT_FOUND__';
+
+    /**
      * 读取中台配置
      * @return array{url:string,username:string,password:string,tenant_id:string}|null
      */
@@ -70,10 +79,18 @@ class CenterApi
 
     /**
      * 底层请求
+     *
+     * v3.40：新增 $bizMsg 出参，把中台的原始业务消息透出（不吞掉）。
+     * 背景：房卡链路（wecom_kf_roomcard_v37.php::fetchCenterRoomCards）早已这么做，
+     *       但订单链路没做 → 分不清「中台查无此单」和「未到入住日」，
+     *       只能对客人回一句笼统的「暂时没有查找到您的云房卡」（生产实测 90 次）。
+     *
+     * @param string|null $bizMsg 出参：中台业务消息（如「未找到该渠道订单号…」）
      * @return array|null 成功返回 data 层；失败返回 null
      */
-    private static function request(PDO $db, string $relay, array $params = []): ?array
+    private static function request(PDO $db, string $relay, array $params = [], ?string &$bizMsg = null): ?array
     {
+        $bizMsg = null;
         $cfg = self::config($db);
         if ($cfg === null) {
             error_log('[CenterApi] 未配置 center.api_url / center.username / center.password');
@@ -110,8 +127,10 @@ class CenterApi
 
         $json = json_decode($resp, true);
         if (!is_array($json) || intval($json['code'] ?? 0) !== 1) {
-            $msg = substr(strval($json['msg'] ?? 'unknown'), 0, 120);
-            error_log('[CenterApi] ' . $relay . ' biz fail: ' . $msg);
+            // v3.40：mb_substr 而非 substr —— 中文按字节算，substr 会截断中文话术
+            $msg = mb_substr(trim(strval($json['msg'] ?? '')), 0, 120, 'UTF-8');
+            if ($msg !== '') $bizMsg = $msg;
+            error_log('[CenterApi] ' . $relay . ' biz fail: ' . ($msg !== '' ? $msg : 'unknown'));
             return null;
         }
 
@@ -122,23 +141,34 @@ class CenterApi
     /**
      * 按渠道订单号查订单
      *
+     * v3.40：新增可选出参 $bizMsg，透传中台业务消息（供上层分流话术）。
+     * 现有调用方传 2 个参数即可，不受影响。
+     *
+     * @param string|null $bizMsg 出参：中台业务消息（如「未找到该渠道订单号，请核对后重试」）
      * @return array{order:array,paid_amount:string}|null
      *   order      订单记录（12 字段）
      *   paid_amount 客户实付金额（字符串，如 "1751.20"）
      */
-    public static function orderByChannelOrderId(PDO $db, string $channelOrderId): ?array
+    public static function orderByChannelOrderId(PDO $db, string $channelOrderId, ?string &$bizMsg = null): ?array
     {
+        $bizMsg = null;
         $channelOrderId = trim($channelOrderId);
         if ($channelOrderId === '') return null;
 
         $data = self::request($db, self::RELAY_ORDER, [
             'channel_order_id' => $channelOrderId,
             'limit'            => 1,
-        ]);
+        ], $bizMsg);
         if ($data === null) return null;
 
         $list = $data['list'] ?? [];
-        if (!is_array($list) || empty($list)) return null;
+        if (!is_array($list) || empty($list)) {
+            // v3.40：total=0 = 中台确实没有这笔单（不是接口异常）。
+            // 中台此时通常 code=1 但 list 为空、msg 可能为空 → 给出可判定的标记，
+            // 让上层能区分「查无此单」与「未到入住日」。
+            if ($bizMsg === null) $bizMsg = self::BIZ_MSG_ORDER_NOT_FOUND;
+            return null;
+        }
 
         $total = intval($data['total'] ?? count($list));
         if ($total > 1) {

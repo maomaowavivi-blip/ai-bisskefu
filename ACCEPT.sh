@@ -11,13 +11,17 @@ cd "$D"
 for f in api/wecom_kf_token.php api/wecom_kf_order_guide.php api/OrderGuidePick.php \
          api/Workflow/OrderQueryWorkflow.php \
          api/ReplyRenderer.php api/ChatPipeline.php api/CenterRoom.php api/wecom_kf.php \
-         api/PromptEngine.php; do
+         api/PromptEngine.php \
+         api/config.php api/CenterApi.php api/helpers/order_candidate.php \
+         api/Workflow/RoomQueryWorkflow.php; do
   "$P" -l "$f" >/dev/null
 done
-echo "[1] php -l: 9 files OK"
+echo "[1] php -l: 13 files OK"
 
 # 2. 单测（含 v3.35.2 中文+订单号混合识别，须全绿）
-for t in test_v335_order_stage test_v335_order_pick_match test_v335_order_guide_messages test_v335_mixed_order_input; do
+#    v3.40 补入 test_v340_order_fail_reply（查单失败话术四分支 + 三条话术红线 + 手机号判据边界）
+for t in test_v335_order_stage test_v335_order_pick_match test_v335_order_guide_messages test_v335_mixed_order_input \
+         test_v340_order_fail_reply; do
   "$P" "scripts/$t.php" >/dev/null
   echo "[2] $t: OK"
 done
