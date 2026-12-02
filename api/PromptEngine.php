@@ -602,7 +602,12 @@ class PromptEngine {
             foreach ($grams as $g) {
                 if (mb_strlen($g) !== 2) continue;
                 foreach ($rows as $row) {
-                    if (mb_strpos($row['question'], $g) !== false || mb_strpos($row['keywords'] ?? '', $g) !== false) {
+                    // v3.39.2：2 字兜底只匹配 keywords，不再匹配 question——
+                    // question 必含城市/品牌词（"南宁柚光民宿…"），2 字 LIKE 必误伤
+                    // "南宁今天适合出门吗"这类天气闲问：检索把区域条目注入 LLM 上下文，
+                    // 模型把它当权威答案回（2026-12-02 生产回归 #14 三连稳定复现）。
+                    // 兜底设计的本意("停车""垃圾"类核心词)已由 keywords 覆盖(v3.38 关键词治理)。
+                    if (mb_strpos((string)($row['keywords'] ?? ''), $g) !== false) {
                         $best[2] = ['question' => $row['question'], 'answer' => $row['answer'], 'keywords' => (string)($row['keywords'] ?? ''), 'gram' => $g];
                         $matched2 = true;
                         break 2;
