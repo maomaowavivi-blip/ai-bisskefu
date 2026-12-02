@@ -225,17 +225,20 @@ function pcSet(PDO $db, $key, $value): bool
 define('DEFAULT_MODEL', 'deepseek-v4-flash');
 // v3.32：订单查不到时的统一兜底文案（Pipeline 侧）。
 // 房卡环节据此判断「Pipeline 已经说过这句」→ 不再重复发，只发中台给出的更准确原因。
-// v3.40 话术重写（措辞可改，但**这个常量本身是协议哨兵，不可改名、不可在 workflow 里换成别的句子**）：
+// ⚠️ 这个常量本身是**协议哨兵**，不只是话术：
 //   api/wecom_kf_roomcard_v37.php:146 用 `$replyText === ORDER_NOT_FOUND_REPLY` **严格相等**
 //   判断「Pipeline 已给过兜底 → 本条不再重复发」（口径：苏鸣 2026-11-20「只发一条，不重复」）。
-//   一旦 workflow 返回的不是这个常量的逐字节值，相等判断失效 →
-//   「我们的话术」+「中台 msg」两条一起发给客人，且内容互相矛盾。
-// 旧文案（v3.26 起）：'暂时没有查找到您的云房卡，请稍后重试或联系管家。'
-//   两个实测问题：① 客人查的是**订单**，收到的却说**云房卡** ② 「请稍后重试」是反向引导
-// v3.40 修改：删「云房卡」（问的是订单）、删「请稍后重试」（防重复发送）、补三个管家手机号（苏鸣 2026-12-02 拍板）。
-// ⚠️ 联系号码的**唯一权威来源**是后台配置 agent.handoff.reply（经 PromptEngine::handoffReply 读取）。
-//    此处为字面量（define 早于 PromptEngine 加载，不能调用函数）；改号码时**两处一起改**。
-define('ORDER_NOT_FOUND_REPLY', "没有查到这笔订单。订单号请在美团／携程／去哪儿的「订单详情页」核对后重新发送；若核对无误仍查不到，请拨打电话联系管家：\n橙子：15676161693\n小雨：17677192204\n小莉：18577842171");
+//   一旦 workflow 返回的不是这个常量的**逐字节值**，相等判断失效 →
+//   「我们的话术」+「中台 msg」两条一起发给客人，且内容互相矛盾。改措辞可以，改值必须同步改 v37 判断。
+//
+// 话术现状（v3.40）：**保持线上原句不动**。
+//   苏鸣 2026-12-02 定：「回复内容是很严谨的事情，以后要修改必须经过我同意」，
+//   并明确「中台回复他在中台侧处理」→ AI 客服侧不擅自改对客文案、不加管家号。
+//   曾拟改写（删「云房卡」——客人问的是订单；删「请稍后重试」——实测导致同一订单号重复发 83 次；
+//   补三个管家号），**尚未获批准**，生成函数已备好：OrderQueryWorkflow::orderNotFoundReply()
+//   （含 53 项单测 scripts/test_v340_order_fail_reply.php）。批准后只需把 OrderQueryWorkflow
+//   查单失败那行改成调用它即可，无需再动别处。
+define('ORDER_NOT_FOUND_REPLY', '暂时没有查找到您的云房卡，请稍后重试或联系管家。');
 define('DEFAULT_API_URL', 'https://api.deepseek.com/v1/chat/completions');
 define('MINIMAX_API_URL_DEFAULT', 'https://api.minimaxi.com/v1/text/chatcompletion_v2');
 

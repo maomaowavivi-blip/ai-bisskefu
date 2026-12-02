@@ -131,32 +131,18 @@ final class OrderQueryWorkflow extends AbstractWorkflow
 
         // 查单失败(订单不存在 / 中台异常)
         if (!$orderResult || empty($orderResult['order'])) {
-            $channel = (string)($this->intentCtx->slots['channel'] ?? '');
-
-            // ── 企微渠道：必须**逐字节**返回协议哨兵常量 ORDER_NOT_FOUND_REPLY ──
-            // 依据（qa 独立审计 + 本地代码核对，2026-12-02）：
-            //   ① api/wecom_kf_roomcard_v37.php:146 用严格相等判断「Pipeline 已给过兜底 → 不再重复发」，
-            //      换成任何别的句子该判断即失效 → 我们的话术 + 中台 msg **两条同时发出且互相矛盾**
-            //      （「您的订单已收到」 vs 「未找到该渠道订单号」），客人直接看到自相矛盾。
-            //   ② 该渠道客人**实收的是中台 msg**（centerRoomCardReply 原样透传，AGENTS.md §17），
-            //      本函数的分支话术在企微到不了客人 —— 改这里只改日志，不改体验。
-            //      所以三个管家手机号改由 wecom_kf.php 层补发（见该文件 v3.40 补发块）。
-            // ⚠️ chat_logs 里记录的是本函数的返回值，**不等于客人实收**（AGENTS.md §17）。
-            if ($channel === 'wechat_kf') {
-                return WorkflowResult::text(ORDER_NOT_FOUND_REPLY, 'OrderQueryWorkflow');
-            }
-
-            // ── web / openapi / H5：replyText 就是客人看到的正文，分支话术在这里才真正生效 ──
-            // 生产实测（企微 417 轮提问，112 轮查单失败）：旧统一文案「暂时没有查找到您的云房卡，
-            // 请稍后重试或联系管家。」在 H5 端是客人实收，两个问题：
-            //   ①客人查的是订单却说「云房卡」 ②「请稍后重试」反向引导 → 同一订单号重复发 83 次
-            $replyText = orderNotFoundReply(
-                $orderNo,
-                $bizMsg,
-                $this->repeatHint($this->db, $orderNo),
-                PromptEngine::handoffReply($this->config, $this->db)
-            );
-            return WorkflowResult::text($replyText, 'OrderQueryWorkflow');
+            // v3.40：**话术保持线上原句，不改**（苏鸣 2026-12-02：回复内容很严谨，
+            // 修改须经其同意；且「中台回复他在中台侧处理」→ 本侧不加管家号、不改写）。
+            // 返回**逐字节常量**同时保住去重协议（见 api/config.php 该常量上方注释 + v37:146），
+            // 换句子会让客人同时收到我们的话术与中台 msg 两条自相矛盾的消息。
+            //
+            // 话术若获苏鸣批准，把下面这一行换成即可（别处不用改）：
+            //   return WorkflowResult::text(orderNotFoundReply(
+            //       $orderNo, $bizMsg, $this->repeatHint($this->db, $orderNo),
+            //       PromptEngine::handoffReply($this->config, $this->db)), 'OrderQueryWorkflow');
+            // 已备好且已通过 53 项单测：orderNotFoundReply()（四分支：11位手机号 / 未到入住日 /
+            // 已过期 / 查无此单）、repeatHint()、looksLikeMobileNumber()。
+            return WorkflowResult::text(ORDER_NOT_FOUND_REPLY, 'OrderQueryWorkflow');
         }
 
         $orderData  = $orderResult['order'];
