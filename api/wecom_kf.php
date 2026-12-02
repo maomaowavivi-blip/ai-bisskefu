@@ -368,6 +368,13 @@ function processKfEvent(string $eventToken, string $useOpenKfId): void
         // $result 稍后在发卡循环里被 sendKfMiniprogramMessageEx() **原地覆盖**（只剩 ok/errcode），
         // 届时 data 不再存在 → 指引图与视频会静默不发。此后一律读 $orderGuide，不再读 $result['data']。
         $orderGuide = null;
+        // v3.41 配套：把「本轮真实 workflow / 渲染类型」也在这里取出来存成独立变量。
+        // 原因：qa 独立验收发现（P2#1）——发卡循环里 $result 被 sendKfMiniprogramMessageEx()
+        // **原地覆盖**成只剩 ok/errcode（见上面 :366-369 注释），到 :674 再读 $result['data']
+        // 会触发 PHP8 Undefined array key 警告，且 workflow 标签退化成 'wecom_kf'。
+        // 所以遵循本文件既有约定：**发卡之前**就把要用的字段取干净。
+        $replyWorkflow   = (string)($result['data']['workflow'] ?? 'wecom_kf');
+        $replyRenderType = (string)($result['data']['rendered_type'] ?? 'text');
         if (is_array($result['data'] ?? null) && is_array($result['data']['order_guide'] ?? null)) {
             $orderGuide = $result['data']['order_guide'];
         }
@@ -683,8 +690,7 @@ function processKfEvent(string $eventToken, string $useOpenKfId): void
             if (!$skipEmptyReply) {
                 logWecomSentText(
                     $db, $sessionId, (string)$replyText, $from, requestClientIp(),
-                    (string)($result['data']['workflow'] ?? 'wecom_kf'),
-                    (string)($result['data']['rendered_type'] ?? 'text')
+                    $replyWorkflow, $replyRenderType
                 );
             }
 
@@ -709,7 +715,7 @@ function processKfEvent(string $eventToken, string $useOpenKfId): void
                     $pickRoom = trim((string)($orderGuide['rooms'][0]['display_name'] ?? ''));
                     writeGuideChatEvent(
                         $db, $sessionId,
-                        '已发送入住指引（选房轮）：' . $pickImgSent . ' 图' . ($pickRoom !== '' ? '（房间：' . $pickRoom . '）' : ''),
+                        '已发入住指引图片 ' . $pickImgSent . ' 张' . ($pickRoom !== '' ? '（房间：' . $pickRoom . '）' : '') . '（选房轮）',
                         $from, requestClientIp()
                     );
                 }

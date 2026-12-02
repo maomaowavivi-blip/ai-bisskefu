@@ -181,6 +181,15 @@ check('欢迎语已入库（此前只发不存，房管端看不到这一句）'
 check('欢迎语落在同一会话（会话 id 算法与 processKfEvent 一致，不产生孤立会话）',
     substr_count($src, "'wecom_kf_' . substr(sha1(") >= 2);
 
+check('普通回复用**发卡前取出的** workflow 变量（不用被发卡循环覆盖的 $result）',
+    strpos($src, '$replyWorkflow, $replyRenderType') !== false
+    && strpos($src, '$replyWorkflow   = (string)($result') !== false);
+check('任何原文入库调用都不读 $result[...]（qa P2#1 修复锁：$result 在发卡循环被原地覆盖）',
+    preg_match('/logWecomSentText\([^;]*\$result\[/s', $src) === 0);
+check('选房轮图片占位与指引图片占位文案已统一（房管端读起来一致）',
+    strpos($src, "'已发入住指引图片 ' . \$pickImgSent . ' 张'") !== false
+    && strpos($src, "'已发送入住指引（选房轮）：'") === false);
+
 $cp = (string)file_get_contents($ROOT . '/api/ChatPipeline.php');
 check('ChatPipeline 企微跳过 assistant 行的守卫仍在', strpos($cp, "if (\$channel !== 'wechat_kf') {") !== false);
 $ogp = (string)file_get_contents($ROOT . '/api/OrderGuidePick.php');
