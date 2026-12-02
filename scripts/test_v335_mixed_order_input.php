@@ -100,6 +100,34 @@ check('协议锁：wechat_kf 渠道查单失败必须逐字节等于 ORDER_NOT_F
     return $wf->handle()->text === ORDER_NOT_FOUND_REPLY;
 })());
 
+// ── 2b. v3.40 手机号当订单号 → 追加提醒（话术原文由苏鸣 2026-12-02 指定）──
+// 生产实测：51 个失败号里 9 个是 11 位 1 开头的手机号，客人拿手机号查单必然查不到。
+$PHONE_HINT = '请确认您输入的是平台订单号，而不是手机号。';
+$runCh = function (string $msg, string $ch, string $sid) use ($db) {
+    $ctx = new IntentContext();
+    $ctx->intent = Intent::ORDER_QUERY;
+    $ctx->slots['original_message'] = $msg;
+    $ctx->slots['channel'] = $ch;
+    return (new OrderQueryWorkflow($db, new AgentConfig($db), $ctx, [], $sid, '', '127.0.0.1'))
+        ->handle()->text;
+};
+// web/H5 端：原句之后追加一句，**仍是同一条消息**（苏鸣 2026-12-02 要求不多发）
+check('web+手机号(18877173715) → 原句+手机号提醒，且仍为一条消息',
+    $runCh('18877173715', 'web', 'hint_web') === ORDER_NOT_FOUND_REPLY . "\n" . $PHONE_HINT);
+// 企微端不追加：那边 replyText 被 v37:146 抑制、客人实收中台 msg，
+// 追加会导致「我们的话术 + 中台 msg」两条同时发出 → 违反「不可以多发一条消息」
+check('企微+手机号 → 只返回原句（不多发、保住去重协议）',
+    $runCh('18877173715', 'wechat_kf', 'hint_wx') === ORDER_NOT_FOUND_REPLY);
+// 防误伤 A：11 位但非 1 开头（69802811411）不是手机号 → 不得加这句
+check('web+11位非1开头(69802811411) → 不加手机号提醒',
+    $runCh('69802811411', 'web', 'hint_non1') === ORDER_NOT_FOUND_REPLY);
+// 防误伤 B：中台真实订单号存在 1 开头的 12 位/16 位形态，只按"开头是1"判会把真订单号说成手机号
+check('web+1开头12位(101461995820) → 不加手机号提醒（防误伤真订单号）',
+    $runCh('101461995820', 'web', 'hint_12d') === ORDER_NOT_FOUND_REPLY);
+// 话术原文锁：苏鸣指定的这句一字不得改
+check('话术原文锁：提醒句逐字等于苏鸣 2026-12-02 指定文案',
+    $PHONE_HINT === '请确认您输入的是平台订单号，而不是手机号。');
+
 // ── 3. 不误伤：order_query: 前缀仍最高优先 ──
 [$text] = $runQuery('order_query:123456789');
 check('order_query: 前缀仍正常', mb_strpos($text, '订单查询成功') !== false);

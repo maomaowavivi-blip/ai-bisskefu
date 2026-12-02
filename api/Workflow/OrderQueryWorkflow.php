@@ -131,17 +131,35 @@ final class OrderQueryWorkflow extends AbstractWorkflow
 
         // 查单失败(订单不存在 / 中台异常)
         if (!$orderResult || empty($orderResult['order'])) {
-            // v3.40：**话术保持线上原句，不改**（苏鸣 2026-12-02：回复内容很严谨，
-            // 修改须经其同意；且「中台回复他在中台侧处理」→ 本侧不加管家号、不改写）。
+            // v3.40：话术主体**保持线上原句不改**（苏鸣 2026-12-02：回复内容很严谨，改须经其同意；
+            // 且「中台回复他在中台侧处理」→ 本侧不改写、不加管家号）。
             // 返回**逐字节常量**同时保住去重协议（见 api/config.php 该常量上方注释 + v37:146），
             // 换句子会让客人同时收到我们的话术与中台 msg 两条自相矛盾的消息。
-            //
-            // 话术若获苏鸣批准，把下面这一行换成即可（别处不用改）：
+
+            // —— 唯一新增：客人把**手机号当订单号**发时，追加一句提醒 ——
+            // 话术原文由苏鸣 2026-12-02 指定，**照抄不得改写**：
+            //   「请确认您输入的是平台订单号，而不是手机号。」
+            // 背景（生产实测）：51 个失败号里有 **9 个是 11 位 1 开头的手机号**，
+            //   即客人在拿手机号查单 → 中台必然查不到 → 客人只觉得"客服查不到我的订单"。
+            // 判据 looksLikeMobileNumber()：正好 11 位纯数字且首位为 1。
+            //   不会误伤真订单号——中台 1050 单实测 11 位订单号数量为 0；
+            //   而 1 开头的 12 位(101461995820)/16 位(1128152459387692) 是真订单号，已被位数条件排除。
+            // ⚠️ 仅对**非企微渠道**生效：企微侧 replyText 会被 v37:146 判定为通用兜底而抑制
+            //    （客人实收中台 msg），在此追加会导致「我们的话术 + 中台 msg」两条同时发出，
+            //    违反苏鸣 2026-12-02「不可以多发一条消息」。企微端要这句须并进中台那条消息（中台侧处理）。
+            $channel = (string)($this->intentCtx->slots['channel'] ?? '');
+            if ($channel !== 'wechat_kf' && looksLikeMobileNumber($orderNo)) {
+                return WorkflowResult::text(
+                    ORDER_NOT_FOUND_REPLY . "\n" . '请确认您输入的是平台订单号，而不是手机号。',
+                    'OrderQueryWorkflow'
+                );
+            }
+
+            // 话术若进一步改版（四分支：未到入住日 / 已过期 / 查无此单…），
+            // 换成下面这行即可，别处不用改；生成器已通过 53 项单测，尚未获苏鸣批准：
             //   return WorkflowResult::text(orderNotFoundReply(
             //       $orderNo, $bizMsg, $this->repeatHint($this->db, $orderNo),
             //       PromptEngine::handoffReply($this->config, $this->db)), 'OrderQueryWorkflow');
-            // 已备好且已通过 53 项单测：orderNotFoundReply()（四分支：11位手机号 / 未到入住日 /
-            // 已过期 / 查无此单）、repeatHint()、looksLikeMobileNumber()。
             return WorkflowResult::text(ORDER_NOT_FOUND_REPLY, 'OrderQueryWorkflow');
         }
 
