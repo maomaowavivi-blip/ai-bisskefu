@@ -50,13 +50,15 @@ function makeDb(): PDO
 }
 
 // ── 1. 取被测函数：wecom_kf.php 是过程式入口脚本，require 会真跑一遍 webhook，
-//       所以只把文件尾部的 logWecomSentText 定义块抠出来 eval（函数体是真代码，不是重写）──
+//       所以只把文件尾部的 logWecomSentText 定义抠出来 eval（函数体是真代码，不是重写）。
+//       注意 v3.41 之后它不再包在 if (!function_exists) 里（见第 10 节事故回归锁），
+//       抠取标记改成函数声明本身。──
 $src = (string)file_get_contents($ROOT . '/api/wecom_kf.php');
-$mark = "if (!function_exists('logWecomSentText'))";
+$mark = "\nfunction logWecomSentText(";
 $pos = strpos($src, $mark);
 check('wecom_kf.php 里存在 logWecomSentText 定义', $pos !== false);
 if ($pos === false) { echo "\nFATAL: 取不到被测函数，测试无法继续\n"; exit(1); }
-eval(substr($src, $pos));
+eval(substr($src, $pos + 1));
 check('logWecomSentText 已被加载为真函数', function_exists('logWecomSentText'));
 
 // ── 2. 原文保真（①）──
@@ -198,6 +200,39 @@ check('OrderGuidePick 企微跳过 assistant 行的守卫仍在（选房轮不�
 // 图片占位改成只写图片，避免与原文行重复（苏鸣：图片用一行文字代替即可）
 check('入住指引图片占位改为「已发入住指引图片 N 张」', strpos($src, "'已发入住指引图片 '") !== false);
 check('旧的「已发送入住指引：文字 + N 图」双记号已消失（防重复行）', strpos($src, "'已发送入住指引：' . implode") === false);
+
+// ── 10. 入口声明可见性（2026-12-02 生产事故回归锁）──
+// 事故根因：logWecomSentText 当时包在 `if (!function_exists(...))` 里 → PHP 不做编译期预注册，
+// 而本文件第 97 行就执行 handleCallback() 跑完整条回复链路 → 调用时函数还不存在
+// → Call to undefined function 致命错误 → 文字已发出但请求中断（卡片/视频不发、
+// 消息未标记已处理 → 企微重推 → 客人收到 3 条重复 → 撞 95001 条数上限、收不到房卡）。
+// 这个探针**真跑一遍文件**（不是读源码猜），断言入口执行时函数已可见。
+$lines = explode("\n", $src);
+$lastReq = 0;
+foreach (array_slice($lines, 0, 110) as $i => $l) {
+    $t = trim($l);
+    if (str_starts_with($t, 'require_once') || str_starts_with($t, '$mediaInc') || strpos($t, 'is_file(') !== false) {
+        $lastReq = $i;
+    }
+}
+$entryLine = 0;
+foreach ($lines as $i => $l) { if (trim($l) === 'handleCallback();') { $entryLine = $i + 1; break; } }
+$declLine = 0;
+foreach ($lines as $i => $l) { if (strpos($l, 'function logWecomSentText') === 0) { $declLine = $i + 1; break; } }
+
+$probeCode = "if (getenv('PROBE_MODE')) { fwrite(STDOUT, 'DECLARED=' . (function_exists('logWecomSentText') ? 'YES' : 'NO') . PHP_EOL); exit(0); }";
+$copyLines = array_merge(array_slice($lines, 0, $lastReq + 1), [$probeCode], array_slice($lines, $lastReq + 1));
+$tmpCopy = $ROOT . '/api/_probe_tmp_wecom_entry.php';
+check('探针副本可写入 api/（临时文件）', (bool)@file_put_contents($tmpCopy, implode("\n", $copyLines)));
+putenv('PROBE_MODE=1');
+$probeOut = (string)shell_exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($tmpCopy) . ' 2>/dev/null');
+@unlink($tmpCopy);
+check('入口执行时 logWecomSentText 已声明（防 undefined function 致命错误）',
+    strpos($probeOut, 'DECLARED=YES') !== false);
+check('函数未被包在 if (!function_exists) 里（条件声明不会编译期预注册）',
+    strpos($src, "if (!function_exists('logWecomSentText')") === false);
+check('函数声明在文件内（结构：入口 ' . $entryLine . ' 行 / 声明 ' . $declLine . ' 行，靠预注册而非顺序）',
+    $entryLine > 0 && $declLine > 0);
 
 echo "\n结果: PASSED: {$pass}   FAILED: {$fail}\n";
 exit($fail > 0 ? 1 : 0);

@@ -1313,8 +1313,18 @@ function writeGuideChatEvent(PDO $db, string $sessionId, string $content, string
  *
  * 发送失败（sendKfMessage 返 false）时调用方不得调用本函数 —— 客人没收到就不该有记录。
  * 写库失败一律 fail-open：消息已经发出去了，日志绝不能反过来阻断发送。
+ *
+ * ⚠️ 2026-12-02 生产事故教训（务必别改回带 if 的写法）：
+ *   这个函数**不能包在 `if (!function_exists(...))` 里**。PHP 只对「无条件顶层声明」做
+ *   编译期预注册；条件声明要等执行到那一行才注册。而本文件的入口在第 97 行
+ *   （`handleCallback();`），函数声明在文件末尾 —— 包了 if 就等于「入口跑完整条链路时
+ *   函数还不存在」→ `Call to undefined function` 致命错误 → 文字已发出但请求当场中断
+ *   → 云房卡/指引视频不发、消息未标记已处理 → 企微重推同一条消息 → 客人收到 3 条重复回复
+ *   → 短时间把「每客户 24 小时主动消息条数」打爆 → errcode 95001 send msg count limit
+ *   → 之后连文字都发不出去（现象：客人收不到房卡，但中台显示有房卡）。
+ *   同文件的 writeGuideChatEvent / requestClientIp 就是无条件顶层声明（所以一直正常）。
+ *   回归锁见 scripts/test_v341_wecom_chatlog_parity.php 的「入口声明可见性探针」。
  */
-if (!function_exists('logWecomSentText')) {
 function logWecomSentText(
     PDO $db,
     string $sessionId,
@@ -1345,4 +1355,4 @@ function logWecomSentText(
         error_log('[wecom_kf] sent-text chat_logs write failed: ' . $e->getMessage());
     }
 }
-}
+
