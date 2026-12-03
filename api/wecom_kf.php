@@ -655,8 +655,15 @@ function processKfEvent(string $eventToken, string $useOpenKfId): void
             // 避免下面把 $replyText 再发一遍；任一文本失败 → $batchHandled=false 留给微信重试。
             if (!$roomCardSent && !$textFailed) $roomCardSent = true;
             if (!$roomCardSent && $textFailed) {
-                $batchHandled = false;
+                // v3.42 重试上限：前 2 次失败维持现状（留企微重试），第 3 次失败标记已处理、放弃该条，
+                // 批恢复成功、游标前进——治「一条失败拖整批每 ~16s 重推 27 小时」的生产事故。
                 wecom_kf_log('roomcard reason reply failed');
+                if (wecomMsgSendFailure($msgId)) {
+                    if ($msgId !== '') markMsgProcessed($msgId);
+                    wecom_kf_log('msg abandoned after 3 send failures hash=' . substr(sha1($msgId), 0, 10));
+                } else {
+                    $batchHandled = false;
+                }
             }
         }
 
@@ -721,8 +728,15 @@ function processKfEvent(string $eventToken, string $useOpenKfId): void
                 }
             }
         } else {
-            $batchHandled = false;
+            // v3.42 重试上限：前 2 次失败维持现状（留企微重试、游标不推进），第 3 次失败把这条
+            // 标记为已处理并放弃 → 批恢复成功、游标前进（治 27 小时整批重放的生产事故）。
             wecom_kf_log('send_kf_message failed user=' . substr(sha1($from), 0, 10));
+            if (wecomMsgSendFailure($msgId)) {
+                if ($msgId !== '') markMsgProcessed($msgId);
+                wecom_kf_log('msg abandoned after 3 send failures hash=' . substr(sha1($msgId), 0, 10));
+            } else {
+                $batchHandled = false;
+            }
         }
         }
 
@@ -856,6 +870,7 @@ function handleEnterSession(PDO $db, array $evt, string $useOpenKfId): bool
     }
 
     $url  = 'https://qyapi.weixin.qq.com/cgi-bin/kf/send_msg_on_event?access_token=' . urlencode($accessToken);
+    wecomSendThrottle(); // v3.42 发送节流：欢迎语发送同样计入连续发送间隔（42003/45101 等失败分支语义不动）
     $resp = httpPostJson($url, [
         'code'    => $welcomeCode,
         'msgtype' => 'text',
@@ -903,6 +918,7 @@ function sendKfMessage(string $externalUserId, string $content, string $useOpenK
 
     $url = "https://qyapi.weixin.qq.com/cgi-bin/kf/send_msg?access_token=" . urlencode($accessToken);
 
+    wecomSendThrottle(); // v3.42 发送节流：连续发送至少隔 200ms，防 burst 撞企微限额
     $resp = httpPostJson($url, [
         'touser' => $externalUserId,
         'open_kfid' => $openKfId,
@@ -949,6 +965,7 @@ function sendKfLinkMessage(string $externalUserId, array $link, string $useOpenK
         return false;
     }
 
+    wecomSendThrottle(); // v3.42 发送节流（同 sendKfMessage）
     $resp = httpPostJson($url, $payload);
     if (!$resp || !isset($resp['errcode'])) {
         return false;
@@ -997,6 +1014,7 @@ function sendKfMiniprogramMessageEx(string $externalUserId, array $mini, string 
         return ['ok' => false, 'errcode' => -2];
     }
 
+    wecomSendThrottle(); // v3.42 发送节流（同 sendKfMessage）
     $resp = httpPostJson($url, $payload);
     if (!$resp || !isset($resp['errcode'])) {
         return ['ok' => false, 'errcode' => -3];
@@ -1037,6 +1055,7 @@ function sendKfMiniprogramMessage(string $externalUserId, array $mini, string $u
         return false;
     }
 
+    wecomSendThrottle(); // v3.42 发送节流（同 sendKfMessage）
     $resp = httpPostJson($url, $payload);
     if (!$resp || !isset($resp['errcode'])) {
         return false;
@@ -1126,6 +1145,7 @@ function sendKfMediaMessage(string $externalUserId, string $msgType, string $med
         $msgType   => ['media_id' => $mediaId],
     ];
 
+    wecomSendThrottle(); // v3.42 发送节流（覆盖 image/video：两者都经本函数发 send_msg）
     $resp = httpPostJson($url, $payload);
     if (!$resp || !isset($resp['errcode'])) {
         return ['ok' => false, 'errcode' => -3, 'errmsg' => 'no response'];
@@ -1354,5 +1374,72 @@ function logWecomSentText(
     } catch (\Throwable $e) {
         error_log('[wecom_kf] sent-text chat_logs write failed: ' . $e->getMessage());
     }
+}
+
+// ──────────────────────────────────────────
+// v3.42 — 发送失败重试上限 + 发送节流（生产事故修复）
+// ──────────────────────────────────────────
+
+/**
+ * v3.42 — 单条消息发送失败重试上限（治 27 小时整批重放事故）。
+ *
+ * 事故链路：processKfEvent 只在整批全部成功时推进游标（:743 起）；一条文字回复持续发送失败
+ * （errcode 95001 等）→ 不 markMsgProcessed → 游标不推进 → 企微每 ~16s 重推整批
+ * （实测 27 小时、每轮 95 条重放、chat_logs 同一条客人消息 119 行）。
+ *
+ * 本函数按 msgid 计数（logs/wecom_kf_retry_counts.json，结构 {msgid: {count, ts}}，
+ * 24h 过期清理 + LOCK_EX 写，口径对齐 api/wecom_kf_dedup.php 的去重缓存）：
+ *   第 1、2 次失败 → 返回 false：维持现状，批不推进、留企微重试；
+ *   第 3 次及以后 → 返回 true：调用方 markMsgProcessed 放弃该条，批恢复成功、游标前进。
+ * msgid 为空 → 计数无依据，按失败处理返回 false 且不计数。
+ * 计数文件缺失/坏 JSON/形状异常 → 容错为空计数、不致命（第 1 次失败照常留重试）。
+ *
+ * ⚠️ 与 logWecomSentText 同一铁律（2026-12-02 事故）：必须**无条件顶层声明**——
+ *   本文件入口在 :97 就 handleCallback() 跑完整条链路，条件声明 = 入口时 undefined function。
+ * $countsFile 仅为单测注入，生产调用一律走默认路径。
+ */
+function wecomMsgSendFailure(string $msgId, string $countsFile = ''): bool
+{
+    if ($msgId === '') return false; // 无 msgid：按失败处理，不计数
+    $file = $countsFile !== '' ? $countsFile : (__DIR__ . '/../logs/wecom_kf_retry_counts.json');
+    $counts = [];
+    if (is_file($file)) {
+        $raw = @file_get_contents($file);
+        $decoded = is_string($raw) ? json_decode($raw, true) : null;
+        if (is_array($decoded)) $counts = $decoded;   // 坏 JSON → 容错为空数组
+    }
+    $now = time();
+    foreach ($counts as $k => $v) {                   // 24h 过期清理；形状异常条目一并清掉
+        if (!is_array($v) || !isset($v['ts']) || (int)$v['ts'] < $now - 86400) unset($counts[$k]);
+    }
+    $count = (int)($counts[$msgId]['count'] ?? 0) + 1;
+    $counts[$msgId] = ['count' => $count, 'ts' => $now];
+    @file_put_contents($file, json_encode($counts, JSON_UNESCAPED_UNICODE), LOCK_EX);
+    return $count >= 3;
+}
+
+/**
+ * v3.42 — 发送节流：两次企微发送 API 请求之间至少间隔 200ms，防一轮连发撞限额。
+ * logs/wecom_kf_last_send.txt 记上次发送毫秒时间戳；间隔不足则 usleep 补足到 200ms。
+ * 文件读写失败一律静默容错——节流尽力而为，绝不阻断发送。
+ * 调用点：本文件所有 kf/send_msg 与 send_msg_on_event 请求发出之前
+ * （sendKfMessage / sendKfLinkMessage / sendKfMiniprogramMessageEx / sendKfMiniprogramMessage /
+ *   sendKfMediaMessage（image+video）/ handleEnterSession），由
+ *   scripts/test_v342_retry_cap_and_throttle.php 源码锁锁定调用点数量。
+ * 无条件顶层声明（铁律同上）；$lastSendFile 仅为单测注入。
+ */
+function wecomSendThrottle(string $lastSendFile = ''): void
+{
+    $file = $lastSendFile !== '' ? $lastSendFile : (__DIR__ . '/../logs/wecom_kf_last_send.txt');
+    $nowMs = (int)(microtime(true) * 1000);
+    $last  = null;
+    if (is_file($file)) {
+        $raw = @file_get_contents($file);
+        if (is_string($raw) && is_numeric(trim($raw))) $last = (int)trim($raw); // 坏值 → 不节流直接发
+    }
+    if ($last !== null && $last <= $nowMs && $nowMs - $last < 200) {
+        @usleep((200 - ($nowMs - $last)) * 1000);     // 补足到 200ms（最大 200000µs，远小于 usleep 上限）
+    }
+    @file_put_contents($file, (string)(int)(microtime(true) * 1000), LOCK_EX);
 }
 
